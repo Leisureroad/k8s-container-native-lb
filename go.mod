@@ -1,4 +1,4 @@
-module github.com/yourusername/gcp-loadbalancer-operator
+module github.com/yinghli/gcp-loadbalancer-operator
 
 go 1.19
 
