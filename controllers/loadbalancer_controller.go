@@ -1,0 +1,343 @@
+/*
+Copyright 2024.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controllers
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	networkingv1alpha1 "github.com/yourusername/gcp-loadbalancer-operator/api/v1alpha1"
+	"github.com/yourusername/gcp-loadbalancer-operator/pkg/gcp"
+)
+
+// LoadBalancerReconciler reconciles a LoadBalancer object
+type LoadBalancerReconciler struct {
+	client.Client
+	Log       logr.Logger
+	Scheme    *runtime.Scheme
+	GCPClient *gcp.Client
+}
+
+//+kubebuilder:rbac:groups=networking.io,resources=loadbalancers,verbs=get;list;watch;create;update;patch;delete
+//+kubebuilder:rbac:groups=networking.io,resources=loadbalancers/status,verbs=get;update;patch
+//+kubebuilder:rbac:groups=networking.io,resources=loadbalancers/finalizers,verbs=update
+//+kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;update;patch
+//+kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
+//+kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
+//+kubebuilder:rbac:groups="",resources=events,verbs=create;patch
+
+// Reconcile is part of the main kubernetes reconciliation loop which aims to
+// move the current state of the cluster closer to the desired state.
+func (r *LoadBalancerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	log := r.Log.WithValues("loadbalancer", req.NamespacedName)
+
+	// Fetch the LoadBalancer instance
+	lb := &networkingv1alpha1.LoadBalancer{}
+	err := r.Get(ctx, req.NamespacedName, lb)
+	if err != nil {
+		if errors.IsNotFound(err) {
+			log.Info("LoadBalancer resource not found. Ignoring since object must be deleted")
+			return ctrl.Result{}, nil
+		}
+		log.Error(err, "Failed to get LoadBalancer")
+		return ctrl.Result{}, err
+	}
+
+	// Add finalizer for cleanup
+	finalizerName := "loadbalancer.networking.io/finalizer"
+	if lb.ObjectMeta.DeletionTimestamp.IsZero() {
+		// The object is not being deleted, so if it does not have our finalizer,
+		// then lets add the finalizer and update the object.
+		if !controllerutil.ContainsFinalizer(lb, finalizerName) {
+			controllerutil.AddFinalizer(lb, finalizerName)
+			if err := r.Update(ctx, lb); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+	} else {
+		// The object is being deleted
+		if controllerutil.ContainsFinalizer(lb, finalizerName) {
+			// our finalizer is present, so lets handle any external dependency
+			if err := r.deleteExternalResources(ctx, lb); err != nil {
+				// if fail to delete the external dependency here, return with error
+				// so that it can be retried
+				return ctrl.Result{}, err
+			}
+
+			// remove our finalizer from the list and update it.
+			controllerutil.RemoveFinalizer(lb, finalizerName)
+			if err := r.Update(ctx, lb); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+		// Stop reconciliation as the item is being deleted
+		return ctrl.Result{}, nil
+	}
+
+	// Get the service
+	service := &corev1.Service{}
+	err = r.Get(ctx, client.ObjectKey{
+		Name:      lb.Spec.ServiceName,
+		Namespace: lb.Spec.ServiceNamespace,
+	}, service)
+	if err != nil {
+		log.Error(err, "Failed to get Service")
+		r.updateStatus(ctx, lb, "Error", "", fmt.Sprintf("Service not found: %v", err))
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, err
+	}
+
+	// Get pods for the service
+	pods, err := r.getPodsForService(ctx, service)
+	if err != nil {
+		log.Error(err, "Failed to get pods for service")
+		r.updateStatus(ctx, lb, "Error", "", fmt.Sprintf("Failed to get pods: %v", err))
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, err
+	}
+
+	// Get nodes where pods are running
+	nodes, err := r.getNodesForPods(ctx, pods)
+	if err != nil {
+		log.Error(err, "Failed to get nodes for pods")
+		r.updateStatus(ctx, lb, "Error", "", fmt.Sprintf("Failed to get nodes: %v", err))
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, err
+	}
+
+	// Reconcile GCP resources
+	result, err := r.reconcileGCPResources(ctx, lb, service, nodes)
+	if err != nil {
+		log.Error(err, "Failed to reconcile GCP resources")
+		r.updateStatus(ctx, lb, "Error", "", fmt.Sprintf("GCP reconciliation failed: %v", err))
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, err
+	}
+
+	// Update status with success
+	r.updateStatus(ctx, lb, "Ready", result.PublicIP, "LoadBalancer is ready")
+	lb.Status.BackendService = result.BackendService
+	lb.Status.ForwardingRule = result.ForwardingRule
+	lb.Status.InstanceGroups = result.InstanceGroups
+	if err := r.Status().Update(ctx, lb); err != nil {
+		log.Error(err, "Failed to update LoadBalancer status")
+		return ctrl.Result{}, err
+	}
+
+	// Update service with public IP annotation
+	if service.Annotations == nil {
+		service.Annotations = make(map[string]string)
+	}
+	service.Annotations["loadbalancer.io/public-ip"] = result.PublicIP
+	if err := r.Update(ctx, service); err != nil {
+		log.Error(err, "Failed to update service annotations")
+		// Don't return error as this is not critical
+	}
+
+	// Requeue after 60 seconds to ensure state consistency
+	return ctrl.Result{RequeueAfter: 60 * time.Second}, nil
+}
+
+func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *networkingv1alpha1.LoadBalancer, service *corev1.Service, nodes []corev1.Node) (*gcp.LoadBalancerResult, error) {
+	lbName := fmt.Sprintf("%s-%s", lb.Namespace, lb.Name)
+
+	// Set default health check values if not specified
+	healthCheck := lb.Spec.HealthCheck
+	if healthCheck.IntervalSeconds == 0 {
+		healthCheck.IntervalSeconds = 10
+	}
+	if healthCheck.TimeoutSeconds == 0 {
+		healthCheck.TimeoutSeconds = 5
+	}
+
+	// Create or update health check
+	hc, err := r.GCPClient.CreateOrUpdateHealthCheck(ctx, gcp.HealthCheckConfig{
+		Name:     fmt.Sprintf("%s-health-check", lbName),
+		Port:     healthCheck.Port,
+		Region:   lb.Spec.Region,
+		Interval: healthCheck.IntervalSeconds,
+		Timeout:  healthCheck.TimeoutSeconds,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create health check: %w", err)
+	}
+
+	// Create or update unmanaged instance groups
+	instanceGroups := []string{}
+	for _, node := range nodes {
+		igName := fmt.Sprintf("%s-ig-%s", lbName, node.Name)
+		ig, err := r.GCPClient.CreateOrUpdateInstanceGroup(ctx, gcp.InstanceGroupConfig{
+			Name:      igName,
+			Zone:      lb.Spec.Zone,
+			Instances: []string{node.Name},
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to create instance group for node %s: %w", node.Name, err)
+		}
+		instanceGroups = append(instanceGroups, ig.Name)
+	}
+
+	// Create or update backend service
+	backendService, err := r.GCPClient.CreateOrUpdateBackendService(ctx, gcp.BackendServiceConfig{
+		Name:           fmt.Sprintf("%s-backend", lbName),
+		Region:         lb.Spec.Region,
+		HealthCheck:    hc.SelfLink,
+		InstanceGroups: instanceGroups,
+		Protocol:       "TCP",
+		Zone:           lb.Spec.Zone,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create backend service: %w", err)
+	}
+
+	// Create or update forwarding rule
+	ports := []string{}
+	for _, port := range lb.Spec.Ports {
+		ports = append(ports, fmt.Sprintf("%d", port.Port))
+	}
+
+	forwardingRule, err := r.GCPClient.CreateOrUpdateForwardingRule(ctx, gcp.ForwardingRuleConfig{
+		Name:           fmt.Sprintf("%s-forwarding-rule", lbName),
+		Region:         lb.Spec.Region,
+		BackendService: backendService.SelfLink,
+		Ports:          ports,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create forwarding rule: %w", err)
+	}
+
+	// Create firewall rules
+	sourceRanges := lb.Spec.FirewallRules.SourceRanges
+	if len(sourceRanges) == 0 {
+		sourceRanges = []string{"0.0.0.0/0"}
+	}
+
+	for _, port := range lb.Spec.Ports {
+		_, err = r.GCPClient.CreateOrUpdateFirewallRule(ctx, gcp.FirewallRuleConfig{
+			Name:         fmt.Sprintf("%s-allow-%d", lbName, port.Port),
+			SourceRanges: sourceRanges,
+			Tags:         lb.Spec.FirewallRules.Tags,
+			Ports:        []string{fmt.Sprintf("%d", port.NodePort)},
+			Protocol:     port.Protocol,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to create firewall rule for port %d: %w", port.Port, err)
+		}
+	}
+
+	return &gcp.LoadBalancerResult{
+		PublicIP:       forwardingRule.IPAddress,
+		BackendService: backendService.Name,
+		ForwardingRule: forwardingRule.Name,
+		InstanceGroups: instanceGroups,
+	}, nil
+}
+
+func (r *LoadBalancerReconciler) deleteExternalResources(ctx context.Context, lb *networkingv1alpha1.LoadBalancer) error {
+	lbName := fmt.Sprintf("%s-%s", lb.Namespace, lb.Name)
+	return r.GCPClient.DeleteLoadBalancer(ctx, lbName)
+}
+
+func (r *LoadBalancerReconciler) getPodsForService(ctx context.Context, service *corev1.Service) ([]corev1.Pod, error) {
+	podList := &corev1.PodList{}
+	listOpts := []client.ListOption{
+		client.InNamespace(service.Namespace),
+		client.MatchingLabels(service.Spec.Selector),
+	}
+	if err := r.List(ctx, podList, listOpts...); err != nil {
+		return nil, err
+	}
+
+	// Filter only running pods
+	var runningPods []corev1.Pod
+	for _, pod := range podList.Items {
+		if pod.Status.Phase == corev1.PodRunning {
+			runningPods = append(runningPods, pod)
+		}
+	}
+	return runningPods, nil
+}
+
+func (r *LoadBalancerReconciler) getNodesForPods(ctx context.Context, pods []corev1.Pod) ([]corev1.Node, error) {
+	nodeMap := make(map[string]bool)
+	var nodes []corev1.Node
+
+	for _, pod := range pods {
+		if pod.Spec.NodeName != "" && !nodeMap[pod.Spec.NodeName] {
+			node := &corev1.Node{}
+			err := r.Get(ctx, types.NamespacedName{Name: pod.Spec.NodeName}, node)
+			if err != nil {
+				return nil, fmt.Errorf("failed to get node %s: %w", pod.Spec.NodeName, err)
+			}
+			nodes = append(nodes, *node)
+			nodeMap[pod.Spec.NodeName] = true
+		}
+	}
+	return nodes, nil
+}
+
+func (r *LoadBalancerReconciler) updateStatus(ctx context.Context, lb *networkingv1alpha1.LoadBalancer, state, publicIP, message string) {
+	lb.Status.State = state
+	lb.Status.PublicIP = publicIP
+	lb.Status.LastUpdated = metav1.Now()
+
+	// Update conditions
+	condition := metav1.Condition{
+		Type:               "Ready",
+		Status:             metav1.ConditionFalse,
+		LastTransitionTime: metav1.Now(),
+		Reason:             state,
+		Message:            message,
+	}
+
+	if state == "Ready" {
+		condition.Status = metav1.ConditionTrue
+	}
+
+	// Find and update existing condition or append new one
+	found := false
+	for i, c := range lb.Status.Conditions {
+		if c.Type == condition.Type {
+			lb.Status.Conditions[i] = condition
+			found = true
+			break
+		}
+	}
+	if !found {
+		lb.Status.Conditions = append(lb.Status.Conditions, condition)
+	}
+
+	// Attempt to update status, but don't fail the reconciliation
+	if err := r.Status().Update(ctx, lb); err != nil {
+		r.Log.Error(err, "Failed to update LoadBalancer status")
+	}
+}
+
+// SetupWithManager sets up the controller with the Manager.
+func (r *LoadBalancerReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).
+		For(&networkingv1alpha1.LoadBalancer{}).
+		Owns(&corev1.Service{}).
+		Complete(r)
+}
