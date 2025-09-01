@@ -32,7 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
-	networkingv1alpha1 "github.com/yourusername/gcp-loadbalancer-operator/api/v1alpha1"
+	networkingv1alpha1 "github.com/yinghli/gcp-loadbalancer-operator/api/v1alpha1"
 )
 
 // ServiceWatcher watches for services with specific annotations
