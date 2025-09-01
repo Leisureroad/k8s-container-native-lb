@@ -31,9 +31,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
-	networkingv1alpha1 "github.com/yourusername/gcp-loadbalancer-operator/api/v1alpha1"
-	"github.com/yourusername/gcp-loadbalancer-operator/controllers"
-	"github.com/yourusername/gcp-loadbalancer-operator/pkg/gcp"
+	networkingv1alpha1 "github.com/yinghli/gcp-loadbalancer-operator/api/v1alpha1"
+	"github.com/yinghli/gcp-loadbalancer-operator/controllers"
+	"github.com/yinghli/gcp-loadbalancer-operator/pkg/gcp"
 	//+kubebuilder:scaffold:imports
 )
 
