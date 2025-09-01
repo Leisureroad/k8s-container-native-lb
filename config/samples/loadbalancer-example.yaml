@@ -1,1 +1,31 @@
-
+apiVersion: networking.io/v1alpha1
+kind: LoadBalancer
+metadata:
+  name: example-loadbalancer
+  namespace: default
+spec:
+  serviceName: example-service
+  serviceNamespace: default
+  region: us-central1
+  zone: us-central1-a
+  ports:
+  - protocol: TCP
+    port: 80
+    targetPort: 8080
+    nodePort: 30080
+  - protocol: TCP
+    port: 443
+    targetPort: 8443
+    nodePort: 30443
+  healthCheck:
+    port: 8080
+    intervalSeconds: 10
+    timeoutSeconds: 5
+    healthyThreshold: 2
+    unhealthyThreshold: 3
+  firewallRules:
+    sourceRanges:
+    - 0.0.0.0/0
+    tags:
+    - http-server
+    - https-server
