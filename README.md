@@ -38,7 +38,7 @@ GCP Resources:
 
 1. **克隆仓库**
 ```bash
-git clone https://github.com/yourusername/gcp-loadbalancer-operator.git
+git clone https://github.com/yinghli/gcp-loadbalancer-operator.git
 cd gcp-loadbalancer-operator
 ```
 
