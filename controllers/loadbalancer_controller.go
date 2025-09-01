@@ -31,8 +31,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	networkingv1alpha1 "github.com/yourusername/gcp-loadbalancer-operator/api/v1alpha1"
-	"github.com/yourusername/gcp-loadbalancer-operator/pkg/gcp"
+	networkingv1alpha1 "github.com/yinghli/gcp-loadbalancer-operator/api/v1alpha1"
+	"github.com/yinghli/gcp-loadbalancer-operator/pkg/gcp"
 )
 
 // LoadBalancerReconciler reconciles a LoadBalancer object
