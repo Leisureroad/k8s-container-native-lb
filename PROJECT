@@ -6,7 +6,7 @@ domain: io
 layout:
 - go.kubebuilder.io/v3
 projectName: gcp-loadbalancer-operator
-repo: github.com/yourusername/gcp-loadbalancer-operator
+repo: github.com/yinghli/gcp-loadbalancer-operator
 resources:
 - api:
     crdVersion: v1
@@ -15,6 +15,6 @@ resources:
   domain: io
   group: networking
   kind: LoadBalancer
-  path: github.com/yourusername/gcp-loadbalancer-operator/api/v1alpha1
+  path: github.com/yinghli/gcp-loadbalancer-operator/api/v1alpha1
   version: v1alpha1
 version: "3"
