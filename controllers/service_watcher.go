@@ -49,13 +49,13 @@ const (
 	PortsAnnotation        = "loadbalancer.io/ports"
 	SourceRangesAnnotation = "loadbalancer.io/source-ranges"
 	TagsAnnotation         = "loadbalancer.io/tags"
-	
+
 	// Cilium-related annotations
 	CiliumManagedAnnotation = "loadbalancer.io/cilium-managed"
 	CiliumLBIPAnnotation    = "loadbalancer.io/cilium-lb-ip"
-	
+
 	// GKE ILB annotations
-	GKELBTypeAnnotation   = "networking.gke.io/load-balancer-type"
+	GKELBTypeAnnotation    = "networking.gke.io/load-balancer-type"
 	GKEILBSubnetAnnotation = "networking.gke.io/internal-load-balancer-subnet"
 )
 
@@ -159,7 +159,7 @@ func (r *ServiceWatcher) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		// Update spec from annotations
 		lb.Spec.ServiceName = service.Name
 		lb.Spec.ServiceNamespace = service.Namespace
-		
+
 		// Mark this LoadBalancer as managed by Cilium
 		if lb.Annotations == nil {
 			lb.Annotations = make(map[string]string)
@@ -261,7 +261,7 @@ func (r *ServiceWatcher) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	}
 	service.Annotations[CiliumManagedAnnotation] = "true"
 	service.Annotations[CiliumLBIPAnnotation] = allocatedIP
-	
+
 	if err := r.Update(ctx, service); err != nil {
 		log.Error(err, "Failed to update service annotations with Cilium LB info")
 		// Don't fail the reconciliation

@@ -205,7 +205,7 @@ func (c *Client) CreateOrUpdateBackendService(ctx context.Context, config Backen
 			"--protocol", config.Protocol,
 			"--health-checks", config.HealthCheck,
 			"--region", config.Region,
-			"--load-balancing-scheme", "EXTERNAL",
+			"--load-balancing-scheme", config.LoadBalancingScheme,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create backend service: %w", err)
@@ -331,8 +331,22 @@ func (c *Client) CreateOrUpdateForwardingRule(ctx context.Context, config Forwar
 			"--backend-service", config.BackendService,
 			"--ports", strings.Join(config.Ports, ","),
 			"--region", config.Region,
-			"--load-balancing-scheme", "EXTERNAL",
-			"--network-tier", "PREMIUM",
+			"--load-balancing-scheme", config.LoadBalancingScheme,
+		}
+
+		// For External Load Balancer, add network tier
+		if config.LoadBalancingScheme == "EXTERNAL" {
+			args = append(args, "--network-tier", "PREMIUM")
+		}
+
+		// For Internal Load Balancer, add network and subnetwork if specified
+		if config.LoadBalancingScheme == "INTERNAL" {
+			if config.Network != "" {
+				args = append(args, "--network", config.Network)
+			}
+			if config.Subnetwork != "" {
+				args = append(args, "--subnet", config.Subnetwork)
+			}
 		}
 
 		_, err = c.executeGCloudCommandWithRetry(ctx, 3, args...)
@@ -440,7 +454,7 @@ func (c *Client) GetBackendServiceByName(ctx context.Context, name string, regio
 func (c *Client) ListBackendServices(ctx context.Context, region string) ([]*BackendService, error) {
 	output, err := c.executeGCloudCommand(ctx,
 		"compute", "backend-services", "list",
-		"--region", region,
+		"--regions", region,
 		"--format", "json",
 	)
 	if err != nil {
@@ -463,18 +477,90 @@ func (c *Client) FindCiliumBackendService(ctx context.Context, serviceName strin
 		return nil, err
 	}
 
-	// Cilium usually creates backend services with names like:
-	// k8s-<namespace>-<service-name>-<hash> or similar patterns
+	// Cilium creates backend services with hash-based names (e.g., "ae715a8851d6840229ec78cca2974394")
+	// These backend services typically don't have any backends initially
+	// We need to identify them by looking for Internal Load Balancers without our naming pattern
+
 	for _, bs := range backendServices {
-		// Check if the backend service name contains the service name and namespace
 		lowerName := strings.ToLower(bs.Name)
+
+		// Check if the name contains namespace and service name (older Cilium patterns)
 		if strings.Contains(lowerName, strings.ToLower(namespace)) &&
-		   strings.Contains(lowerName, strings.ToLower(serviceName)) {
+			strings.Contains(lowerName, strings.ToLower(serviceName)) {
 			return bs, nil
+		}
+
+		// For ILB, look for backend services that:
+		// 1. Have INTERNAL load balancing scheme
+		// 2. Don't match our operator's naming pattern
+		// 3. May have empty backends (Cilium initially creates them without backends)
+		if bs.LoadBalancingScheme == "INTERNAL" {
+			// Exclude our own backend services (pattern: namespace-lb-servicename-backend)
+			ourBackendPattern := fmt.Sprintf("%s-lb-%s", namespace, serviceName)
+			if !strings.Contains(lowerName, ourBackendPattern) {
+				// This is likely a Cilium backend service
+				// Additional validation: check if it has no backends (typical for Cilium)
+				if len(bs.Backends) == 0 {
+					// High confidence this is a Cilium backend service
+					return bs, nil
+				}
+				// Even with backends, it could still be Cilium's if it doesn't match our pattern
+				return bs, nil
+			}
 		}
 	}
 
 	return nil, fmt.Errorf("no Cilium backend service found for %s/%s", namespace, serviceName)
+}
+
+// ListForwardingRules lists all forwarding rules in a region
+func (c *Client) ListForwardingRules(ctx context.Context, region string) ([]*ForwardingRule, error) {
+	output, err := c.executeGCloudCommand(ctx,
+		"compute", "forwarding-rules", "list",
+		"--regions", region,
+		"--format", "json",
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	var forwardingRules []*ForwardingRule
+	if err := json.Unmarshal([]byte(output), &forwardingRules); err != nil {
+		return nil, fmt.Errorf("failed to parse forwarding rules response: %w", err)
+	}
+
+	return forwardingRules, nil
+}
+
+// FindCiliumForwardingRule finds the forwarding rule created by Cilium for a given service
+func (c *Client) FindCiliumForwardingRule(ctx context.Context, serviceName string, namespace string, region string) (*ForwardingRule, error) {
+	// List all forwarding rules in the region
+	forwardingRules, err := c.ListForwardingRules(ctx, region)
+	if err != nil {
+		return nil, err
+	}
+
+	// Similar to backend services, Cilium may create forwarding rules with hash-based names
+	for _, fr := range forwardingRules {
+		lowerName := strings.ToLower(fr.Name)
+
+		// Check if the forwarding rule name contains the service name and namespace
+		if strings.Contains(lowerName, strings.ToLower(namespace)) &&
+			strings.Contains(lowerName, strings.ToLower(serviceName)) {
+			return fr, nil
+		}
+
+		// For ILB, look for forwarding rules that don't match our pattern
+		if fr.LoadBalancingScheme == "INTERNAL" {
+			ourFRPattern := fmt.Sprintf("%s-lb-%s", namespace, serviceName)
+			if !strings.Contains(lowerName, ourFRPattern) {
+				// This is likely a Cilium forwarding rule
+				return fr, nil
+			}
+		}
+	}
+
+	return nil, fmt.Errorf("no Cilium forwarding rule found for %s/%s", namespace, serviceName)
 }
 
 // UpdateBackendServiceBackends updates the backends of an existing backend service

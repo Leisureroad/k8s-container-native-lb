@@ -129,7 +129,7 @@ func (r *LoadBalancerReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			r.updateStatus(ctx, lb, "Pending", "", "Waiting for Cilium to allocate external IP")
 			return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 		}
-		
+
 		// Update ciliumLBIP if it has changed
 		for _, ingress := range service.Status.LoadBalancer.Ingress {
 			if ingress.IP != "" && ingress.IP != ciliumLBIP {
@@ -172,13 +172,13 @@ func (r *LoadBalancerReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if isCiliumManaged && ciliumLBIP != "" {
 		lbIP = ciliumLBIP
 	}
-	
+
 	// Determine status message based on LB type
 	statusMessage := "LoadBalancer is ready"
 	if lb.Spec.LoadBalancerType == "Internal" {
 		statusMessage = "Internal LoadBalancer is ready"
 	}
-	
+
 	r.updateStatus(ctx, lb, "Ready", lbIP, statusMessage)
 	lb.Status.BackendService = result.BackendService
 	lb.Status.ForwardingRule = result.ForwardingRule
@@ -206,10 +206,10 @@ func (r *LoadBalancerReconciler) Reconcile(ctx context.Context, req ctrl.Request
 
 func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *networkingv1alpha1.LoadBalancer, service *corev1.Service, nodes []corev1.Node, isCiliumManaged bool, ciliumLBIP string) (*gcp.LoadBalancerResult, error) {
 	lbName := fmt.Sprintf("%s-%s", lb.Namespace, lb.Name)
-	
+
 	// Determine if this is an Internal Load Balancer
 	isInternalLB := lb.Spec.LoadBalancerType == "Internal"
-	
+
 	// For Cilium-managed LBs, we modify existing resources rather than create new ones
 	if isCiliumManaged {
 		lbTypeStr := "External"
@@ -220,7 +220,7 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 			"loadbalancer", lbName,
 			"ciliumIP", ciliumLBIP,
 			"type", lbTypeStr)
-		
+
 		// In this mode, we assume Cilium has already created the basic LB infrastructure
 		// We only need to ensure additional configurations are applied (firewall rules, tags, etc.)
 	}
@@ -234,16 +234,21 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 		healthCheck.TimeoutSeconds = 5
 	}
 
-	// Create or update health check
-	hc, err := r.GCPClient.CreateOrUpdateHealthCheck(ctx, gcp.HealthCheckConfig{
-		Name:     fmt.Sprintf("%s-health-check", lbName),
-		Port:     healthCheck.Port,
-		Region:   lb.Spec.Region,
-		Interval: healthCheck.IntervalSeconds,
-		Timeout:  healthCheck.TimeoutSeconds,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to create health check: %w", err)
+	// Create health check only for non-Cilium managed resources
+	var hc *gcp.HealthCheck
+	var err error
+	if !isCiliumManaged {
+		// Create or update health check
+		hc, err = r.GCPClient.CreateOrUpdateHealthCheck(ctx, gcp.HealthCheckConfig{
+			Name:     fmt.Sprintf("%s-health-check", lbName),
+			Port:     healthCheck.Port,
+			Region:   lb.Spec.Region,
+			Interval: healthCheck.IntervalSeconds,
+			Timeout:  healthCheck.TimeoutSeconds,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to create health check: %w", err)
+		}
 	}
 
 	// Create or update unmanaged instance group
@@ -272,48 +277,63 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 	// Handle backend service differently for Cilium-managed LBs
 	var backendService *gcp.BackendService
 	var backendServiceName string
-	
-	if isCiliumManaged && isInternalLB {
-		// For Cilium-managed ILB, find the existing backend service created by Cilium
-		r.Log.Info("Finding Cilium-created backend service for ILB",
+
+	// Determine load balancing scheme
+	loadBalancingScheme := "EXTERNAL"
+	if isInternalLB {
+		loadBalancingScheme = "INTERNAL"
+	}
+
+	// Check if we should use Cilium's backend service
+	useCiliumBackend := false
+	if isCiliumManaged {
+		// For Cilium-managed LoadBalancers, try to find and use Cilium's backend service
+		r.Log.Info("Finding Cilium-created backend service",
 			"service", service.Name,
-			"namespace", service.Namespace)
-		
-		ciliumBS, err := r.GCPClient.FindCiliumBackendService(ctx, service.Name, service.Namespace, lb.Spec.Region)
-		if err != nil {
-			r.Log.Error(err, "Failed to find Cilium backend service, will create our own",
+			"namespace", service.Namespace,
+			"type", loadBalancingScheme)
+
+		ciliumBS, findErr := r.GCPClient.FindCiliumBackendService(ctx, service.Name, service.Namespace, lb.Spec.Region)
+		if findErr != nil {
+			if isInternalLB {
+				// For ILB, this is a critical error - we must use Cilium's backend service
+				return nil, fmt.Errorf("failed to find Cilium backend service for ILB: %w", findErr)
+			}
+			// For External LB, we can create our own backend service
+			r.Log.Info("Cilium backend service not found for External LB, will create our own",
 				"service", service.Name,
 				"namespace", service.Namespace)
-			// Fall back to creating our own backend service
-			goto createOwnBackendService
-		}
-		
-		r.Log.Info("Found Cilium backend service", "backendService", ciliumBS.Name)
-		
-		// Update the Cilium backend service with our instance groups
-		if len(instanceGroups) > 0 {
-			r.Log.Info("Adding instance groups to Cilium backend service",
-				"backendService", ciliumBS.Name,
-				"instanceGroups", instanceGroups)
-			
-			err = r.GCPClient.UpdateBackendServiceBackends(ctx, ciliumBS.Name, lb.Spec.Region, instanceGroups, lb.Spec.Zone)
-			if err != nil {
-				return nil, fmt.Errorf("failed to update Cilium backend service with instance groups: %w", err)
+			useCiliumBackend = false
+		} else {
+			r.Log.Info("Found Cilium backend service", "backendService", ciliumBS.Name)
+
+			// Update the Cilium backend service with our instance groups
+			if len(instanceGroups) > 0 {
+				r.Log.Info("Adding instance groups to Cilium backend service",
+					"backendService", ciliumBS.Name,
+					"instanceGroups", instanceGroups)
+
+				updateErr := r.GCPClient.UpdateBackendServiceBackends(ctx, ciliumBS.Name, lb.Spec.Region, instanceGroups, lb.Spec.Zone)
+				if updateErr != nil {
+					return nil, fmt.Errorf("failed to update Cilium backend service with instance groups: %w", updateErr)
+				}
 			}
+
+			backendService = ciliumBS
+			backendServiceName = ciliumBS.Name
+			useCiliumBackend = true
 		}
-		
-		backendService = ciliumBS
-		backendServiceName = ciliumBS.Name
-		
-	} else {
-		createOwnBackendService:
-		// For non-Cilium managed or External LBs, create our own backend service
-		loadBalancingScheme := "EXTERNAL"
-		if isInternalLB {
-			loadBalancingScheme = "INTERNAL"
+	}
+
+	// Create our own backend service only if not using Cilium's
+	if !useCiliumBackend {
+		// For non-Cilium managed LBs, create our own backend service
+		// Health check is required for non-Cilium managed resources
+		if hc == nil {
+			return nil, fmt.Errorf("health check is required for non-Cilium managed backend service")
 		}
-		
-		backendService, err = r.GCPClient.CreateOrUpdateBackendService(ctx, gcp.BackendServiceConfig{
+		var bsErr error
+		backendService, bsErr = r.GCPClient.CreateOrUpdateBackendService(ctx, gcp.BackendServiceConfig{
 			Name:                fmt.Sprintf("%s-backend", lbName),
 			Region:              lb.Spec.Region,
 			HealthCheck:         hc.SelfLink,
@@ -322,14 +342,16 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 			Zone:                lb.Spec.Zone,
 			LoadBalancingScheme: loadBalancingScheme,
 		})
-		if err != nil {
-			return nil, fmt.Errorf("failed to create backend service: %w", err)
+		if bsErr != nil {
+			return nil, fmt.Errorf("failed to create backend service: %w", bsErr)
 		}
 		backendServiceName = backendService.Name
 	}
 
 	// Create or update forwarding rule
 	var forwardingRule *gcp.ForwardingRule
+	var forwardingRuleName string
+
 	if !isCiliumManaged {
 		// Only create forwarding rule for non-Cilium managed LBs
 		ports := []string{}
@@ -346,23 +368,48 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 			LoadBalancingScheme: loadBalancingScheme,
 			Network:             lb.Spec.Network,
 		}
-		
+
 		// For Internal LB, add subnetwork configuration
 		if isInternalLB && lb.Spec.Subnetwork != "" {
 			frConfig.Subnetwork = lb.Spec.Subnetwork
 		}
 
-		forwardingRule, err = r.GCPClient.CreateOrUpdateForwardingRule(ctx, frConfig)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create forwarding rule: %w", err)
+		var frErr error
+		forwardingRule, frErr = r.GCPClient.CreateOrUpdateForwardingRule(ctx, frConfig)
+		if frErr != nil {
+			return nil, fmt.Errorf("failed to create forwarding rule: %w", frErr)
 		}
+		forwardingRuleName = forwardingRule.Name
 	} else {
-		// For Cilium-managed LBs, we don't create a forwarding rule
-		// Instead, we use the existing one created by Cilium
-		// We can still create a dummy object with the Cilium IP for status reporting
-		forwardingRule = &gcp.ForwardingRule{
-			Name:      fmt.Sprintf("%s-cilium-forwarding-rule", lbName),
-			IPAddress: ciliumLBIP,
+		// For Cilium-managed LBs, find the existing forwarding rule created by Cilium
+		r.Log.Info("Finding Cilium-created forwarding rule",
+			"service", service.Name,
+			"namespace", service.Namespace)
+
+		ciliumFR, frErr := r.GCPClient.FindCiliumForwardingRule(ctx, service.Name, service.Namespace, lb.Spec.Region)
+		if frErr != nil {
+			r.Log.Info("Cilium forwarding rule not found, using IP for status only",
+				"service", service.Name,
+				"namespace", service.Namespace,
+				"error", frErr)
+			// If we can't find the forwarding rule, create a dummy object for status reporting
+			forwardingRule = &gcp.ForwardingRule{
+				Name:      fmt.Sprintf("%s-cilium-forwarding-rule", lbName),
+				IPAddress: ciliumLBIP,
+			}
+			forwardingRuleName = forwardingRule.Name
+		} else {
+			r.Log.Info("Found Cilium forwarding rule",
+				"forwardingRule", ciliumFR.Name,
+				"backendService", ciliumFR.BackendService)
+
+			// Use the found Cilium forwarding rule
+			forwardingRule = ciliumFR
+			forwardingRuleName = ciliumFR.Name
+
+			// Important: The Cilium forwarding rule should already be pointing to the Cilium backend service
+			// We've already updated that backend service with our instance groups above
+			// So no additional action is needed here
 		}
 	}
 
@@ -400,7 +447,7 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 	}
 
 	for _, port := range lb.Spec.Ports {
-		_, err = r.GCPClient.CreateOrUpdateFirewallRule(ctx, gcp.FirewallRuleConfig{
+		_, fwErr := r.GCPClient.CreateOrUpdateFirewallRule(ctx, gcp.FirewallRuleConfig{
 			Name:         fmt.Sprintf("%s-allow-%d", lbName, port.Port),
 			Network:      network,
 			SourceRanges: sourceRanges,
@@ -408,8 +455,8 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 			Ports:        []string{fmt.Sprintf("%d", port.NodePort)},
 			Protocol:     port.Protocol,
 		})
-		if err != nil {
-			return nil, fmt.Errorf("failed to create firewall rule for port %d: %w", port.Port, err)
+		if fwErr != nil {
+			return nil, fmt.Errorf("failed to create firewall rule for port %d: %w", port.Port, fwErr)
 		}
 	}
 
@@ -422,7 +469,7 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 	return &gcp.LoadBalancerResult{
 		PublicIP:       publicIP,
 		BackendService: backendServiceName,
-		ForwardingRule: forwardingRule.Name,
+		ForwardingRule: forwardingRuleName,
 		InstanceGroups: instanceGroups,
 	}, nil
 }

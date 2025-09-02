@@ -95,6 +95,11 @@ spec:
                 required:
                 - port
                 type: object
+              loadBalancerType:
+                description: |-
+                  LoadBalancerType specifies whether this is an Internal or External load balancer
+                  Valid values are "Internal" or "External" (default is "External")
+                type: string
               network:
                 description: Network is the GCP network name to use (defaults to "default"
                   if not specified)
@@ -133,6 +138,10 @@ spec:
                 type: string
               serviceNamespace:
                 description: ServiceNamespace is the namespace of the service
+                type: string
+              subnetwork:
+                description: Subnetwork is the GCP subnetwork name for Internal Load
+                  Balancer
                 type: string
               zone:
                 description: Zone is the GCP zone for unmanaged instance groups
