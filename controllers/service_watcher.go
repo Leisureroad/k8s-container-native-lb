@@ -252,9 +252,5 @@ func parsePortsAnnotation(portsStr string) ([]networkingv1alpha1.PortMapping, er
 func (r *ServiceWatcher) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&corev1.Service{}).
-		Watches(
-			&source.Kind{Type: &corev1.Service{}},
-			&handler.EnqueueRequestForObject{},
-		).
 		Complete(r)
 }
