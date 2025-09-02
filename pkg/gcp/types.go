@@ -67,12 +67,13 @@ type InstanceGroup struct {
 
 // BackendServiceConfig defines the configuration for a backend service
 type BackendServiceConfig struct {
-	Name           string
-	Region         string
-	HealthCheck    string
-	InstanceGroups []string
-	Protocol       string
-	Zone           string
+	Name                string
+	Region              string
+	HealthCheck         string
+	InstanceGroups      []string
+	Protocol            string
+	Zone                string
+	LoadBalancingScheme string // EXTERNAL or INTERNAL
 }
 
 // BackendService represents a GCP backend service
@@ -112,10 +113,13 @@ type ConnectionDraining struct {
 
 // ForwardingRuleConfig defines the configuration for a forwarding rule
 type ForwardingRuleConfig struct {
-	Name           string
-	Region         string
-	BackendService string
-	Ports          []string
+	Name                string
+	Region              string
+	BackendService      string
+	Ports               []string
+	LoadBalancingScheme string // EXTERNAL or INTERNAL
+	Network             string // Required for INTERNAL
+	Subnetwork          string // Optional for INTERNAL
 }
 
 // ForwardingRule represents a GCP forwarding rule

@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -48,6 +49,14 @@ const (
 	PortsAnnotation        = "loadbalancer.io/ports"
 	SourceRangesAnnotation = "loadbalancer.io/source-ranges"
 	TagsAnnotation         = "loadbalancer.io/tags"
+	
+	// Cilium-related annotations
+	CiliumManagedAnnotation = "loadbalancer.io/cilium-managed"
+	CiliumLBIPAnnotation    = "loadbalancer.io/cilium-lb-ip"
+	
+	// GKE ILB annotations
+	GKELBTypeAnnotation   = "networking.gke.io/load-balancer-type"
+	GKEILBSubnetAnnotation = "networking.gke.io/internal-load-balancer-subnet"
 )
 
 //+kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch
@@ -75,10 +84,62 @@ func (r *ServiceWatcher) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		return r.handleServiceDeletion(ctx, req)
 	}
 
-	// Service type should be NodePort or LoadBalancer
-	if service.Spec.Type != corev1.ServiceTypeNodePort && service.Spec.Type != corev1.ServiceTypeLoadBalancer {
-		log.Info("Service type is not NodePort or LoadBalancer, skipping")
+	// Service type must be LoadBalancer for Cilium integration
+	if service.Spec.Type != corev1.ServiceTypeLoadBalancer {
+		log.Info("Service type is not LoadBalancer, skipping")
 		return ctrl.Result{}, nil
+	}
+
+	// Check if this is an Internal Load Balancer
+	isInternalLB := false
+	lbType := "External"
+	subnetwork := ""
+	if service.Annotations != nil {
+		if lbTypeValue, ok := service.Annotations[GKELBTypeAnnotation]; ok && lbTypeValue == "Internal" {
+			isInternalLB = true
+			lbType = "Internal"
+			// Get the subnet for ILB
+			if subnet, ok := service.Annotations[GKEILBSubnetAnnotation]; ok {
+				subnetwork = subnet
+			}
+			log.Info("Service is configured for Internal Load Balancer", "subnet", subnetwork)
+		}
+	}
+
+	// Check if Cilium has already allocated an IP (external or internal)
+	// Wait for Cilium to create the LoadBalancer first
+	if len(service.Status.LoadBalancer.Ingress) == 0 {
+		if isInternalLB {
+			log.Info("Waiting for Cilium to allocate internal IP for Internal LoadBalancer service")
+		} else {
+			log.Info("Waiting for Cilium to allocate external IP for LoadBalancer service")
+		}
+		// Requeue after 10 seconds to check again
+		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+	}
+
+	// Get the IP allocated by Cilium (can be external or internal)
+	allocatedIP := ""
+	for _, ingress := range service.Status.LoadBalancer.Ingress {
+		if ingress.IP != "" {
+			allocatedIP = ingress.IP
+			break
+		}
+	}
+
+	if allocatedIP == "" {
+		if isInternalLB {
+			log.Info("Internal IP not yet allocated by Cilium, waiting...")
+		} else {
+			log.Info("External IP not yet allocated by Cilium, waiting...")
+		}
+		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+	}
+
+	if isInternalLB {
+		log.Info("Cilium has allocated internal IP", "ip", allocatedIP)
+	} else {
+		log.Info("Cilium has allocated external IP", "ip", allocatedIP)
 	}
 
 	// Create or update LoadBalancer resource
@@ -98,6 +159,13 @@ func (r *ServiceWatcher) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		// Update spec from annotations
 		lb.Spec.ServiceName = service.Name
 		lb.Spec.ServiceNamespace = service.Namespace
+		
+		// Mark this LoadBalancer as managed by Cilium
+		if lb.Annotations == nil {
+			lb.Annotations = make(map[string]string)
+		}
+		lb.Annotations[CiliumManagedAnnotation] = "true"
+		lb.Annotations[CiliumLBIPAnnotation] = allocatedIP
 
 		// Set region from annotation or use default
 		if region, ok := service.Annotations[RegionAnnotation]; ok {
@@ -113,19 +181,22 @@ func (r *ServiceWatcher) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 			lb.Spec.Zone = fmt.Sprintf("%s-a", lb.Spec.Region) // default to region-a
 		}
 
+		// Set load balancer type and subnet for ILB
+		lb.Spec.LoadBalancerType = lbType
+		if isInternalLB && subnetwork != "" {
+			lb.Spec.Subnetwork = subnetwork
+		}
+
 		// Map service ports
 		lb.Spec.Ports = []networkingv1alpha1.PortMapping{}
 		for _, port := range service.Spec.Ports {
-			// Skip if port doesn't have NodePort
-			if port.NodePort == 0 {
-				continue
-			}
-
+			// For LoadBalancer services managed by Cilium, NodePort will be allocated
+			// We can use the service port configuration directly
 			portMapping := networkingv1alpha1.PortMapping{
 				Protocol:   string(port.Protocol),
 				Port:       port.Port,
 				TargetPort: port.TargetPort.IntVal,
-				NodePort:   port.NodePort,
+				NodePort:   port.NodePort, // This will be 0 if not set, but Cilium will handle it
 			}
 
 			// If TargetPort is not set, use Port
@@ -184,7 +255,23 @@ func (r *ServiceWatcher) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		return ctrl.Result{}, err
 	}
 
-	log.Info("Successfully created/updated LoadBalancer for service")
+	// Update service annotations with Cilium LB information
+	if service.Annotations == nil {
+		service.Annotations = make(map[string]string)
+	}
+	service.Annotations[CiliumManagedAnnotation] = "true"
+	service.Annotations[CiliumLBIPAnnotation] = allocatedIP
+	
+	if err := r.Update(ctx, service); err != nil {
+		log.Error(err, "Failed to update service annotations with Cilium LB info")
+		// Don't fail the reconciliation
+	}
+
+	if isInternalLB {
+		log.Info("Successfully created/updated Internal LoadBalancer for Cilium-managed service", "internalIP", allocatedIP)
+	} else {
+		log.Info("Successfully created/updated LoadBalancer for Cilium-managed service", "externalIP", allocatedIP)
+	}
 	return ctrl.Result{}, nil
 }
 

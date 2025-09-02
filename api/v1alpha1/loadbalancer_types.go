@@ -41,6 +41,15 @@ type LoadBalancerSpec struct {
 	// +optional
 	Network string `json:"network,omitempty"`
 
+	// Subnetwork is the GCP subnetwork name for Internal Load Balancer
+	// +optional
+	Subnetwork string `json:"subnetwork,omitempty"`
+
+	// LoadBalancerType specifies whether this is an Internal or External load balancer
+	// Valid values are "Internal" or "External" (default is "External")
+	// +optional
+	LoadBalancerType string `json:"loadBalancerType,omitempty"`
+
 	// Ports defines the ports to expose
 	Ports []PortMapping `json:"ports"`
 

@@ -417,6 +417,103 @@ func (c *Client) CreateOrUpdateFirewallRule(ctx context.Context, config Firewall
 	}, nil
 }
 
+// GetBackendServiceByName gets a backend service by its name
+func (c *Client) GetBackendServiceByName(ctx context.Context, name string, region string) (*BackendService, error) {
+	output, err := c.executeGCloudCommand(ctx,
+		"compute", "backend-services", "describe", name,
+		"--region", region,
+		"--format", "json",
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	var backendService BackendService
+	if err := json.Unmarshal([]byte(output), &backendService); err != nil {
+		return nil, fmt.Errorf("failed to parse backend service response: %w", err)
+	}
+
+	return &backendService, nil
+}
+
+// ListBackendServices lists all backend services in a region
+func (c *Client) ListBackendServices(ctx context.Context, region string) ([]*BackendService, error) {
+	output, err := c.executeGCloudCommand(ctx,
+		"compute", "backend-services", "list",
+		"--region", region,
+		"--format", "json",
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	var backendServices []*BackendService
+	if err := json.Unmarshal([]byte(output), &backendServices); err != nil {
+		return nil, fmt.Errorf("failed to parse backend services response: %w", err)
+	}
+
+	return backendServices, nil
+}
+
+// FindCiliumBackendService finds the backend service created by Cilium for a given service
+func (c *Client) FindCiliumBackendService(ctx context.Context, serviceName string, namespace string, region string) (*BackendService, error) {
+	// List all backend services in the region
+	backendServices, err := c.ListBackendServices(ctx, region)
+	if err != nil {
+		return nil, err
+	}
+
+	// Cilium usually creates backend services with names like:
+	// k8s-<namespace>-<service-name>-<hash> or similar patterns
+	for _, bs := range backendServices {
+		// Check if the backend service name contains the service name and namespace
+		lowerName := strings.ToLower(bs.Name)
+		if strings.Contains(lowerName, strings.ToLower(namespace)) &&
+		   strings.Contains(lowerName, strings.ToLower(serviceName)) {
+			return bs, nil
+		}
+	}
+
+	return nil, fmt.Errorf("no Cilium backend service found for %s/%s", namespace, serviceName)
+}
+
+// UpdateBackendServiceBackends updates the backends of an existing backend service
+func (c *Client) UpdateBackendServiceBackends(ctx context.Context, backendServiceName string, region string, instanceGroups []string, zone string) error {
+	// First, get the current backend service to see existing backends
+	existingBS, err := c.GetBackendServiceByName(ctx, backendServiceName, region)
+	if err != nil {
+		return fmt.Errorf("failed to get existing backend service: %w", err)
+	}
+
+	// Create a map of existing backends for easy lookup
+	existingBackendsMap := make(map[string]bool)
+	for _, backend := range existingBS.Backends {
+		// Extract instance group name from backend.Group URL
+		parts := strings.Split(backend.Group, "/")
+		if len(parts) > 0 {
+			igName := parts[len(parts)-1]
+			existingBackendsMap[igName] = true
+		}
+	}
+
+	// Add only new instance groups that don't exist yet
+	for _, ig := range instanceGroups {
+		if !existingBackendsMap[ig] {
+			_, err = c.executeGCloudCommand(ctx,
+				"compute", "backend-services", "add-backend", backendServiceName,
+				"--instance-group", ig,
+				"--instance-group-zone", zone,
+				"--region", region,
+			)
+			if err != nil && !strings.Contains(err.Error(), "already exists") && !strings.Contains(err.Error(), "Duplicate instance groups") {
+				return fmt.Errorf("failed to add instance group %s as backend: %w", ig, err)
+			}
+		}
+	}
+
+	return nil
+}
+
 // DeleteLoadBalancer deletes all GCP resources for a load balancer
 func (c *Client) DeleteLoadBalancer(ctx context.Context, name string) error {
 	// Delete forwarding rule

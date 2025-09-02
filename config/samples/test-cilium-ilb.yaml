@@ -1,0 +1,112 @@
+# 测试 Cilium ILB 集成的示例配置
+# 此配置用于验证 Operator 能正确处理 Cilium 创建的 Internal Load Balancer
+
+---
+# 1. 首先创建一个测试应用
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: test-ilb-app
+  namespace: default
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: test-ilb
+  template:
+    metadata:
+      labels:
+        app: test-ilb
+    spec:
+      containers:
+      - name: nginx
+        image: nginx:latest
+        ports:
+        - containerPort: 80
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 80
+          initialDelaySeconds: 5
+          periodSeconds: 10
+
+---
+# 2. 创建 Internal LoadBalancer Service
+# Cilium 会创建 ILB 并分配内部 IP
+apiVersion: v1
+kind: Service
+metadata:
+  name: test-ilb-service
+  namespace: default
+  annotations:
+    # 启用 LoadBalancer 创建
+    loadbalancer.io/expose: "true"
+    
+    # GCP 区域配置
+    loadbalancer.io/region: "asia-southeast1"
+    loadbalancer.io/zone: "asia-southeast1-a"
+    
+    # 指定为 Internal Load Balancer
+    networking.gke.io/load-balancer-type: "Internal"
+    
+    # 指定 ILB 使用的子网（请替换为实际子网名称）
+    networking.gke.io/internal-load-balancer-subnet: "asia-southeast1-sub-1"
+    
+    # 限制源 IP 为内部网络
+    loadbalancer.io/source-ranges: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+spec:
+  type: LoadBalancer  # 必须是 LoadBalancer 类型
+  selector:
+    app: test-ilb
+  ports:
+    - port: 80
+      targetPort: 80
+      protocol: TCP
+      name: http
+
+---
+# 3. 用于测试连接的客户端 Pod
+apiVersion: v1
+kind: Pod
+metadata:
+  name: test-client
+  namespace: default
+spec:
+  containers:
+  - name: client
+    image: curlimages/curl:latest
+    command: ["/bin/sh", "-c", "sleep 3600"]
+
+---
+# 验证步骤：
+# 
+# 1. 应用配置：
+#    kubectl apply -f config/samples/test-cilium-ilb.yaml
+#
+# 2. 等待 Cilium 分配内部 IP（可能需要几分钟）：
+#    kubectl get svc test-ilb-service -w
+#
+# 3. 检查 LoadBalancer CRD 是否创建：
+#    kubectl get loadbalancer
+#
+# 4. 验证 LoadBalancer 详细信息：
+#    kubectl describe loadbalancer lb-test-ilb-service
+#
+# 5. 检查 GCP 资源：
+#    # 查看 instance groups
+#    gcloud compute instance-groups unmanaged list --zones=asia-southeast1-a
+#    
+#    # 查看 backend services（查找 Cilium 创建的）
+#    gcloud compute backend-services list --region=asia-southeast1
+#    
+#    # 查看特定 backend service 的详细信息
+#    gcloud compute backend-services describe <backend-service-name> --region=asia-southeast1
+#
+# 6. 测试连接（从测试客户端 Pod）：
+#    kubectl exec -it test-client -- curl http://<INTERNAL-IP>
+#
+# 7. 查看 Operator 日志以验证处理过程：
+#    kubectl logs -n gcp-loadbalancer-system deployment/gcp-loadbalancer-controller-manager -f
+#
+# 8. 清理测试资源：
+#    kubectl delete -f config/samples/test-cilium-ilb.yaml
