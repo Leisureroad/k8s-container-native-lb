@@ -27,15 +27,15 @@ type HealthCheckConfig struct {
 
 // HealthCheck represents a GCP health check
 type HealthCheck struct {
-	Name              string `json:"name"`
-	SelfLink          string `json:"selfLink"`
-	Description       string `json:"description,omitempty"`
-	CheckIntervalSec  int32  `json:"checkIntervalSec,omitempty"`
-	TimeoutSec        int32  `json:"timeoutSec,omitempty"`
-	HealthyThreshold  int32  `json:"healthyThreshold,omitempty"`
-	UnhealthyThreshold int32  `json:"unhealthyThreshold,omitempty"`
-	Type              string `json:"type,omitempty"`
-	TcpHealthCheck    *TcpHealthCheck `json:"tcpHealthCheck,omitempty"`
+	Name               string          `json:"name"`
+	SelfLink           string          `json:"selfLink"`
+	Description        string          `json:"description,omitempty"`
+	CheckIntervalSec   int32           `json:"checkIntervalSec,omitempty"`
+	TimeoutSec         int32           `json:"timeoutSec,omitempty"`
+	HealthyThreshold   int32           `json:"healthyThreshold,omitempty"`
+	UnhealthyThreshold int32           `json:"unhealthyThreshold,omitempty"`
+	Type               string          `json:"type,omitempty"`
+	TcpHealthCheck     *TcpHealthCheck `json:"tcpHealthCheck,omitempty"`
 }
 
 // TcpHealthCheck represents TCP health check configuration
@@ -77,32 +77,32 @@ type BackendServiceConfig struct {
 
 // BackendService represents a GCP backend service
 type BackendService struct {
-	Name                  string     `json:"name"`
-	SelfLink              string     `json:"selfLink"`
-	Description           string     `json:"description,omitempty"`
-	Protocol              string     `json:"protocol,omitempty"`
-	HealthChecks          []string   `json:"healthChecks,omitempty"`
-	Backends              []Backend  `json:"backends,omitempty"`
-	TimeoutSec            int32      `json:"timeoutSec,omitempty"`
-	Port                  int32      `json:"port,omitempty"`
-	PortName              string     `json:"portName,omitempty"`
-	EnableCDN             bool       `json:"enableCDN,omitempty"`
-	SessionAffinity       string     `json:"sessionAffinity,omitempty"`
-	LoadBalancingScheme   string     `json:"loadBalancingScheme,omitempty"`
-	ConnectionDraining    *ConnectionDraining `json:"connectionDraining,omitempty"`
+	Name                string              `json:"name"`
+	SelfLink            string              `json:"selfLink"`
+	Description         string              `json:"description,omitempty"`
+	Protocol            string              `json:"protocol,omitempty"`
+	HealthChecks        []string            `json:"healthChecks,omitempty"`
+	Backends            []Backend           `json:"backends,omitempty"`
+	TimeoutSec          int32               `json:"timeoutSec,omitempty"`
+	Port                int32               `json:"port,omitempty"`
+	PortName            string              `json:"portName,omitempty"`
+	EnableCDN           bool                `json:"enableCDN,omitempty"`
+	SessionAffinity     string              `json:"sessionAffinity,omitempty"`
+	LoadBalancingScheme string              `json:"loadBalancingScheme,omitempty"`
+	ConnectionDraining  *ConnectionDraining `json:"connectionDraining,omitempty"`
 }
 
 // Backend represents a backend in a backend service
 type Backend struct {
-	Group                string  `json:"group,omitempty"`
-	BalancingMode        string  `json:"balancingMode,omitempty"`
-	MaxUtilization       float64 `json:"maxUtilization,omitempty"`
-	MaxRate              int32   `json:"maxRate,omitempty"`
-	MaxRatePerInstance   float64 `json:"maxRatePerInstance,omitempty"`
-	MaxConnections       int32   `json:"maxConnections,omitempty"`
-	MaxConnectionsPerInstance int32 `json:"maxConnectionsPerInstance,omitempty"`
-	CapacityScaler       float64 `json:"capacityScaler,omitempty"`
-	Description          string  `json:"description,omitempty"`
+	Group                     string  `json:"group,omitempty"`
+	BalancingMode             string  `json:"balancingMode,omitempty"`
+	MaxUtilization            float64 `json:"maxUtilization,omitempty"`
+	MaxRate                   int32   `json:"maxRate,omitempty"`
+	MaxRatePerInstance        float64 `json:"maxRatePerInstance,omitempty"`
+	MaxConnections            int32   `json:"maxConnections,omitempty"`
+	MaxConnectionsPerInstance int32   `json:"maxConnectionsPerInstance,omitempty"`
+	CapacityScaler            float64 `json:"capacityScaler,omitempty"`
+	Description               string  `json:"description,omitempty"`
 }
 
 // ConnectionDraining represents connection draining configuration
@@ -140,6 +140,7 @@ type ForwardingRule struct {
 // FirewallRuleConfig defines the configuration for a firewall rule
 type FirewallRuleConfig struct {
 	Name         string
+	Network      string
 	SourceRanges []string
 	Tags         []string
 	Ports        []string
@@ -148,22 +149,22 @@ type FirewallRuleConfig struct {
 
 // FirewallRule represents a GCP firewall rule
 type FirewallRule struct {
-	Name             string   `json:"name"`
-	SelfLink         string   `json:"selfLink,omitempty"`
-	Description      string   `json:"description,omitempty"`
-	Network          string   `json:"network,omitempty"`
-	Priority         int32    `json:"priority,omitempty"`
-	SourceRanges     []string `json:"sourceRanges,omitempty"`
-	DestinationRanges []string `json:"destinationRanges,omitempty"`
-	SourceTags       []string `json:"sourceTags,omitempty"`
-	TargetTags       []string `json:"targetTags,omitempty"`
-	SourceServiceAccounts []string `json:"sourceServiceAccounts,omitempty"`
-	TargetServiceAccounts []string `json:"targetServiceAccounts,omitempty"`
-	Allowed          []FirewallAllowed `json:"allowed,omitempty"`
-	Denied           []FirewallDenied  `json:"denied,omitempty"`
-	Direction        string   `json:"direction,omitempty"`
-	Disabled         bool     `json:"disabled,omitempty"`
-	LogConfig        *FirewallLogConfig `json:"logConfig,omitempty"`
+	Name                  string             `json:"name"`
+	SelfLink              string             `json:"selfLink,omitempty"`
+	Description           string             `json:"description,omitempty"`
+	Network               string             `json:"network,omitempty"`
+	Priority              int32              `json:"priority,omitempty"`
+	SourceRanges          []string           `json:"sourceRanges,omitempty"`
+	DestinationRanges     []string           `json:"destinationRanges,omitempty"`
+	SourceTags            []string           `json:"sourceTags,omitempty"`
+	TargetTags            []string           `json:"targetTags,omitempty"`
+	SourceServiceAccounts []string           `json:"sourceServiceAccounts,omitempty"`
+	TargetServiceAccounts []string           `json:"targetServiceAccounts,omitempty"`
+	Allowed               []FirewallAllowed  `json:"allowed,omitempty"`
+	Denied                []FirewallDenied   `json:"denied,omitempty"`
+	Direction             string             `json:"direction,omitempty"`
+	Disabled              bool               `json:"disabled,omitempty"`
+	LogConfig             *FirewallLogConfig `json:"logConfig,omitempty"`
 }
 
 // FirewallAllowed represents allowed traffic configuration

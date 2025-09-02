@@ -37,6 +37,10 @@ type LoadBalancerSpec struct {
 	// Zone is the GCP zone for unmanaged instance groups
 	Zone string `json:"zone"`
 
+	// Network is the GCP network name to use (defaults to "default" if not specified)
+	// +optional
+	Network string `json:"network,omitempty"`
+
 	// Ports defines the ports to expose
 	Ports []PortMapping `json:"ports"`
 

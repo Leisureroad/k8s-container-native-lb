@@ -183,17 +183,25 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 		return nil, fmt.Errorf("failed to create health check: %w", err)
 	}
 
-	// Create or update unmanaged instance groups
+	// Create or update unmanaged instance group
+	// All nodes for this service should be in the same instance group
 	instanceGroups := []string{}
-	for _, node := range nodes {
-		igName := fmt.Sprintf("%s-ig-%s", lbName, node.Name)
+	if len(nodes) > 0 {
+		// Collect all node names for the instance group
+		nodeNames := make([]string, 0, len(nodes))
+		for _, node := range nodes {
+			nodeNames = append(nodeNames, node.Name)
+		}
+
+		// Create a single instance group for all nodes
+		igName := fmt.Sprintf("%s-ig", lbName)
 		ig, err := r.GCPClient.CreateOrUpdateInstanceGroup(ctx, gcp.InstanceGroupConfig{
 			Name:      igName,
 			Zone:      lb.Spec.Zone,
-			Instances: []string{node.Name},
+			Instances: nodeNames,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("failed to create instance group for node %s: %w", node.Name, err)
+			return nil, fmt.Errorf("failed to create instance group: %w", err)
 		}
 		instanceGroups = append(instanceGroups, ig.Name)
 	}
@@ -233,9 +241,31 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 		sourceRanges = []string{"0.0.0.0/0"}
 	}
 
+	// Get network from nodes instead of using default or spec
+	network := lb.Spec.Network
+	if network == "" {
+		// Auto-detect network from the first node
+		if len(nodes) > 0 {
+			detectedNetwork, err := r.GCPClient.GetNodeNetwork(ctx, nodes[0].Name, lb.Spec.Zone)
+			if err != nil {
+				// Log the error but continue with trying to use spec or fallback
+				r.Log.Error(err, "Failed to auto-detect network from node, will try spec or default",
+					"node", nodes[0].Name, "zone", lb.Spec.Zone)
+				// If auto-detection fails and no network is specified, return error
+				return nil, fmt.Errorf("failed to auto-detect network from node %s and no network specified in spec: %w", nodes[0].Name, err)
+			}
+			network = detectedNetwork
+			r.Log.Info("Auto-detected network from node", "node", nodes[0].Name, "network", network)
+		} else {
+			// No nodes available to detect network from
+			return nil, fmt.Errorf("no nodes available to auto-detect network and no network specified in spec")
+		}
+	}
+
 	for _, port := range lb.Spec.Ports {
 		_, err = r.GCPClient.CreateOrUpdateFirewallRule(ctx, gcp.FirewallRuleConfig{
 			Name:         fmt.Sprintf("%s-allow-%d", lbName, port.Port),
+			Network:      network,
 			SourceRanges: sourceRanges,
 			Tags:         lb.Spec.FirewallRules.Tags,
 			Ports:        []string{fmt.Sprintf("%d", port.NodePort)},

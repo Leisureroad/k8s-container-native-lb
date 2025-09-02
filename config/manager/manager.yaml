@@ -47,7 +47,7 @@ spec:
         name: manager
         env:
         - name: GCP_PROJECT_ID
-          value: "YOUR_PROJECT_ID"
+          value: "nimble-unison-325208"
         - name: GCP_REGION
           value: "us-central1"
         - name: GCP_ZONE
@@ -74,10 +74,10 @@ spec:
         resources:
           limits:
             cpu: 500m
-            memory: 128Mi
+            memory: 1Gi
           requests:
-            cpu: 10m
-            memory: 64Mi
+            cpu: 100m
+            memory: 512Mi
         volumeMounts:
         - name: gcp-key
           mountPath: /var/secrets/google

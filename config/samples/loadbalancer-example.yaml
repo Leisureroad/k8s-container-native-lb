@@ -8,6 +8,9 @@ spec:
   serviceNamespace: default
   region: us-central1
   zone: us-central1-a
+  # Specify the VPC network name (optional, defaults to "default")
+  # If your GCP project doesn't have a default VPC, you must specify this
+  # network: your-vpc-network-name
   ports:
   - protocol: TCP
     port: 80
@@ -29,3 +32,4 @@ spec:
     tags:
     - http-server
     - https-server
+

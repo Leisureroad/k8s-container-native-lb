@@ -23,8 +23,20 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -a -o manager main.go
 FROM gcr.io/google.com/cloudsdktool/cloud-sdk:alpine
 RUN apk add --no-cache ca-certificates
 
-WORKDIR /
-COPY --from=builder /workspace/manager .
+# Create a non-root user with home directory and necessary permissions
+RUN adduser -D -u 65532 -h /home/nonroot nonroot
+
+# Create necessary directories for gcloud with proper permissions
+RUN mkdir -p /home/nonroot/.config/gcloud /home/nonroot/.kube && \
+    chown -R 65532:65532 /home/nonroot
+
+WORKDIR /home/nonroot
+COPY --from=builder /workspace/manager /manager
+
+# Set HOME environment variable
+ENV HOME=/home/nonroot
+ENV CLOUDSDK_CONFIG=/home/nonroot/.config/gcloud
+
 USER 65532:65532
 
 ENTRYPOINT ["/manager"]

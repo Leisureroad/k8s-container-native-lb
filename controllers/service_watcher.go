@@ -214,7 +214,7 @@ func (r *ServiceWatcher) handleServiceDeletion(ctx context.Context, req ctrl.Req
 // Format: "80:8080,443:8443" where 80 is external port and 8080 is target port
 func parsePortsAnnotation(portsStr string) ([]networkingv1alpha1.PortMapping, error) {
 	var ports []networkingv1alpha1.PortMapping
-	
+
 	if portsStr == "" {
 		return ports, nil
 	}
