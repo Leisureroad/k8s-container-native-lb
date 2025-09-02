@@ -1,0 +1,11 @@
+apiVersion: network.network.k8s.io/v1alpha1
+kind: AliasIPConfig
+metadata:
+  # 控制器代码目前只认这个名字的配置
+  name: cluster-wide-config
+spec:
+  projectID: "flius-vpc-3"  # <-- 替换成您的 GCP 项目 ID
+  region: "asia-southeast1"         # <-- 替换成您的 GCP 区域
+  mainCIDR: "192.168.16.0/21"         # <-- 替换成您规划的主 Alias IP CIDR
+  podsPerNode: 256
+  ipAliasRangeName: "asia-southeast1-sub-1-pod"
