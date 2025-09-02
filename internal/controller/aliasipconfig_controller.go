@@ -20,8 +20,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
-	"net"
 	"os/exec"
 	"strings"
 
@@ -92,14 +90,9 @@ func (r *AliasIPConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, nil
 	}
 
-	// 5. Calculate the next available CIDR
-	nextCIDR, err := r.calculateNextCIDR(config)
-	if err != nil {
-		logger.Error(err, "Failed to calculate next available CIDR")
-		return ctrl.Result{}, err
-	}
-	if nextCIDR == "" {
-		logger.Error(err, "No available IP ranges left in the main CIDR")
+	// 5. Check if node has a PodCIDR assigned by Cilium
+	if node.Spec.PodCIDR == "" {
+		logger.Info("Node has no PodCIDR assigned, skipping alias IP assignment", "node", node.Name)
 		return ctrl.Result{}, nil
 	}
 
@@ -149,8 +142,8 @@ func (r *AliasIPConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	// 8. Execute gcloud command to add alias IP
-	logger.Info("Assigning Alias IP to node", "node", node.Name, "cidr", nextCIDR, "gcpInstance", instanceName, "zone", zone)
-	if err := runGcloudCommand(config.Spec.ProjectID, zone, instanceName, config.Spec.IPAliasRangeName, nextCIDR); err != nil {
+	logger.Info("Assigning Alias IP to node", "node", node.Name, "cidr", node.Spec.PodCIDR, "gcpInstance", instanceName, "zone", zone)
+	if err := runGcloudCommand(config.Spec.ProjectID, zone, instanceName, config.Spec.IPAliasRangeName, node.Spec.PodCIDR); err != nil {
 		logger.Error(err, "Failed to execute gcloud command")
 		return ctrl.Result{}, err
 	}
@@ -159,7 +152,7 @@ func (r *AliasIPConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	if config.Status.AssignedCIDRs == nil {
 		config.Status.AssignedCIDRs = make(map[string]string)
 	}
-	config.Status.AssignedCIDRs[node.Name] = nextCIDR
+	config.Status.AssignedCIDRs[node.Name] = node.Spec.PodCIDR
 	if err := r.Status().Update(ctx, &config); err != nil {
 		logger.Error(err, "Failed to update AliasIPConfig status")
 		return ctrl.Result{}, err
@@ -176,52 +169,10 @@ func (r *AliasIPConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, err
 	}
 
-	logger.Info("Successfully assigned alias IP to node", "node", node.Name, "cidr", nextCIDR)
+	logger.Info("Successfully assigned alias IP to node", "node", node.Name, "cidr", node.Spec.PodCIDR)
 	return ctrl.Result{}, nil
 }
 
-func (r *AliasIPConfigReconciler) calculateNextCIDR(config networkv1alpha1.AliasIPConfig) (string, error) {
-	_, mainNet, err := net.ParseCIDR(config.Spec.MainCIDR)
-	if err != nil {
-		return "", fmt.Errorf("invalid MainCIDR: %w", err)
-	}
-
-	mainPrefixLen, _ := mainNet.Mask.Size()
-	
-	nodePrefixLen := 32 - int(math.Ceil(math.Log2(float64(config.Spec.PodsPerNode))))
-
-	if nodePrefixLen < mainPrefixLen {
-		return "", fmt.Errorf("PodsPerNode is too large for the MainCIDR")
-	}
-
-	numSubnets := 1 << (nodePrefixLen - mainPrefixLen)
-
-	assignedSet := make(map[string]bool)
-	if config.Status.AssignedCIDRs != nil {
-		for _, cidr := range config.Status.AssignedCIDRs {
-			assignedSet[cidr] = true
-		}
-	}
-
-	currentIP := mainNet.IP
-	for i := 0; i < numSubnets; i++ {
-		subnet := &net.IPNet{
-			IP:   currentIP,
-			Mask: net.CIDRMask(nodePrefixLen, 32),
-		}
-		subnetCIDR := subnet.String()
-
-		if !assignedSet[subnetCIDR] {
-			return subnetCIDR, nil // Found an available one
-		}
-
-		ipAsInt := ipToUint32(currentIP)
-		ipAsInt += 1 << (32 - nodePrefixLen)
-		currentIP = uint32ToIP(ipAsInt)
-	}
-
-	return "", nil // No available CIDRs
-}
 
 func getInstanceAliasIPs(project, zone, instance, ipAliasRangeName string) ([]string, error) {
 	cmd := exec.Command("gcloud", "compute", "instances", "describe", instance,
@@ -317,17 +268,6 @@ func parseProviderID(providerID string) (zone, instance string, err error) {
 	return zone, instance, nil
 }
 
-func ipToUint32(ip net.IP) uint32 {
-	ip = ip.To4()
-	if ip == nil {
-		return 0
-	}
-	return uint32(ip[0])<<24 | uint32(ip[1])<<16 | uint32(ip[2])<<8 | uint32(ip[3])
-}
-
-func uint32ToIP(n uint32) net.IP {
-	return net.IPv4(byte(n>>24), byte(n>>16), byte(n>>8), byte(n))
-}
 
 func (r *AliasIPConfigReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// Reconcile all nodes on startup and when nodes are created

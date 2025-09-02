@@ -31,23 +31,9 @@ type AliasIPConfigSpec struct {
 	Region string `json:"region"`
 
 	// IPAliasRangeName is the name of the pre-defined secondary IP range in the VPC subnetwork.
-	// This name will be used when assigning the calculated CIDR to the node.
+	// This name will be used when assigning the node's pod CIDR to the GCE instance.
 	// +kubebuilder:validation:Required
 	IPAliasRangeName string `json:"ipAliasRangeName"`
-
-	// MainCIDR is the primary CIDR range for the alias IPs.
-	// This should match the CIDR of the secondary IP range in the VPC subnetwork.
-	// e.g., "10.100.0.0/20"
-	// +kubebuilder:validation:Required
-	// +kubebuilder:validation:Pattern=`^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$`
-	MainCIDR string `json:"mainCIDR"`
-
-	// PodsPerNode is the number of pods expected per node.
-	// This is used to calculate the subnet mask for each node's alias IP range.
-	// For example, a value of 4 would mean each node gets a /22 from a /20 main CIDR.
-	// +kubebuilder:validation:Required
-	// +kubebuilder:validation:Minimum=1
-	PodsPerNode int `json:"podsPerNode"`
 }
 
 // AliasIPConfigStatus defines the observed state of AliasIPConfig

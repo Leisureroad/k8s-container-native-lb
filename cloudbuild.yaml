@@ -3,7 +3,7 @@ steps:
   args:
   - 'build'
   - '-t'
-  - 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/flius-k8s-repo/k8s-lb-operator:v0.0.7'
+  - 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/flius-k8s-repo/k8s-lb-operator:v0.1.0'
   - '.'
 images:
-- 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/flius-k8s-repo/k8s-lb-operator:v0.0.7'
+- 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/flius-k8s-repo/k8s-lb-operator:v0.1.0'

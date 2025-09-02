@@ -43,22 +43,8 @@ spec:
               ipAliasRangeName:
                 description: |-
                   IPAliasRangeName is the name of the pre-defined secondary IP range in the VPC subnetwork.
-                  This name will be used when assigning the calculated CIDR to the node.
+                  This name will be used when assigning the node's pod CIDR to the GCE instance.
                 type: string
-              mainCIDR:
-                description: |-
-                  MainCIDR is the primary CIDR range for the alias IPs.
-                  This should match the CIDR of the secondary IP range in the VPC subnetwork.
-                  e.g., "10.100.0.0/20"
-                pattern: ^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$
-                type: string
-              podsPerNode:
-                description: |-
-                  PodsPerNode is the number of pods expected per node.
-                  This is used to calculate the subnet mask for each node's alias IP range.
-                  For example, a value of 4 would mean each node gets a /22 from a /20 main CIDR.
-                minimum: 1
-                type: integer
               projectID:
                 description: ProjectID is the GCP project ID.
                 type: string
@@ -67,8 +53,6 @@ spec:
                 type: string
             required:
             - ipAliasRangeName
-            - mainCIDR
-            - podsPerNode
             - projectID
             - region
             type: object
