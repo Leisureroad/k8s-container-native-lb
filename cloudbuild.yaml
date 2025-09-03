@@ -11,4 +11,4 @@ substitutions:
   _REGISTRY: asia-southeast1-docker.pkg.dev
   _REPOSITORY: flius-k8s-repo
   _IMAGE_NAME: k8s-lb-operator
-  _VERSION: v0.4.0
+  _VERSION: v0.4.3

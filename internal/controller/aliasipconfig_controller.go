@@ -43,9 +43,9 @@ type AliasIPConfigReconciler struct {
 	Scheme *runtime.Scheme
 }
 
-//+kubebuilder:rbac:groups=network.network.k8s.io,resources=aliasipconfigs,verbs=get;list;watch;create;update;patch;delete
-//+kubebuilder:rbac:groups=network.network.k8s.io,resources=aliasipconfigs/status,verbs=get;update;patch
-//+kubebuilder:rbac:groups=network.network.k8s.io,resources=aliasipconfigs/finalizers,verbs=update
+//+kubebuilder:rbac:groups=network.k8s.io,resources=aliasipconfigs,verbs=get;list;watch;create;update;patch;delete
+//+kubebuilder:rbac:groups=network.k8s.io,resources=aliasipconfigs/status,verbs=get;update;patch
+//+kubebuilder:rbac:groups=network.k8s.io,resources=aliasipconfigs/finalizers,verbs=update
 //+kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch;update;patch
 
 func (r *AliasIPConfigReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {

@@ -75,6 +75,9 @@ spec:
         image: controller:latest
         name: manager
         ports: []
+        env:
+        - name: GCP_PROJECT_ID
+          value: "flius-vpc-3"
         securityContext:
           readOnlyRootFilesystem: true
           allowPrivilegeEscalation: false

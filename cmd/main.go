@@ -221,9 +221,11 @@ func main() {
 	}
 
 	// Initialize GCP client
+	setupLog.Info("Initializing GCP client", "projectID", gcpProjectID, "region", gcpRegion, "zone", gcpZone)
 	gcpClient := gcp.NewClient(gcpProjectID, gcpRegion, gcpZone)
 
 	// Setup AliasIPConfig controller
+	setupLog.Info("Setting up AliasIPConfig controller")
 	if err := (&controller.AliasIPConfigReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
@@ -231,8 +233,10 @@ func main() {
 		setupLog.Error(err, "unable to create controller", "controller", "AliasIPConfig")
 		os.Exit(1)
 	}
+	setupLog.Info("AliasIPConfig controller setup completed")
 
 	// Setup LoadBalancer controller
+	setupLog.Info("Setting up LoadBalancer controller")
 	if err := (&controller.LoadBalancerReconciler{
 		Client:    mgr.GetClient(),
 		Log:       ctrl.Log.WithName("controllers").WithName("LoadBalancer"),
@@ -244,6 +248,7 @@ func main() {
 	}
 
 	// Setup Service watcher
+	setupLog.Info("Setting up ServiceWatcher controller")
 	if err := (&controller.ServiceWatcher{
 		Client: mgr.GetClient(),
 		Log:    ctrl.Log.WithName("controllers").WithName("ServiceWatcher"),
