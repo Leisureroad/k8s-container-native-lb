@@ -1,0 +1,9 @@
+steps:
+- name: 'gcr.io/cloud-builders/docker'
+  args:
+  - 'build'
+  - '-t'
+  - 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/flius-k8s-repo/k8s-lb-operator:v0.4.0'
+  - '.'
+images:
+- 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/flius-k8s-repo/k8s-lb-operator:v0.4.0'
