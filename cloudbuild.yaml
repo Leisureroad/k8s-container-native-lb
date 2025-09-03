@@ -3,7 +3,12 @@ steps:
   args:
   - 'build'
   - '-t'
-  - 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/flius-k8s-repo/k8s-lb-operator:v0.4.0'
+  - '${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:${_VERSION}'
   - '.'
 images:
-- 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/flius-k8s-repo/k8s-lb-operator:v0.4.0'
+- '${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:${_VERSION}'
+substitutions:
+  _REGISTRY: asia-southeast1-docker.pkg.dev
+  _REPOSITORY: flius-k8s-repo
+  _IMAGE_NAME: k8s-lb-operator
+  _VERSION: v0.4.0
