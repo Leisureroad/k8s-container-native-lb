@@ -1,0 +1,14 @@
+steps:
+- name: 'gcr.io/cloud-builders/docker'
+  args:
+  - 'build'
+  - '-t'
+  - '${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:${_VERSION}'
+  - '.'
+images:
+- '${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:${_VERSION}'
+substitutions:
+  _REGISTRY: asia-southeast1-docker.pkg.dev
+  _REPOSITORY: flius-k8s-repo
+  _IMAGE_NAME: k8s-lb-operator
+  _VERSION: v0.4.0

@@ -4,58 +4,24 @@
 *.dll
 *.so
 *.dylib
-bin/
-testbin/
+bin/*
+Dockerfile.cross
 
 # Test binary, built with `go test -c`
 *.test
 
 # Output of the go coverage tool, specifically when used with LiteIDE
 *.out
-cover.out
-coverage.html
-coverage.txt
 
 # Go workspace file
 go.work
 
-# Dependency directories
-vendor/
+# Kubernetes Generated files - skip generated files, except for vendored files
+!vendor/**/zz_generated.*
 
-# IDE specific files
-.idea/
+# editor and IDE paraphernalia
+.idea
+.vscode
 *.swp
 *.swo
 *~
-.vscode/
-*.iml
-
-# Kubernetes
-*.kubeconfig
-kubeconfig
-
-# Environment variables
-.env
-.env.local
-
-# Credentials
-key.json
-*.json.key
-*-key.json
-
-# Build artifacts
-dist/
-build/
-
-# Temporary files
-*.tmp
-*.temp
-.DS_Store
-
-# Controller-gen
-config/crd/bases/*.yaml.bak
-
-# Local development
-/tmp
-/temp
-*.log

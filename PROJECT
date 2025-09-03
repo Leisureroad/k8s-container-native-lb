@@ -2,19 +2,20 @@
 # This file is used to track the info used to scaffold your project
 # and allow the plugins properly work.
 # More info: https://book.kubebuilder.io/reference/project-config.html
-domain: io
+cliVersion: 4.7.1
+domain: network.k8s.io
 layout:
-- go.kubebuilder.io/v3
-projectName: gcp-loadbalancer-operator
-repo: github.com/yinghli/gcp-loadbalancer-operator
+- go.kubebuilder.io/v4
+projectName: k8s-lb-operator
+repo: asia-southeast1-docker.pkg.dev/flius-vpc-3/flius-k8s-repo/k8s-lb-operator
 resources:
 - api:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: io
-  group: networking
-  kind: LoadBalancer
-  path: github.com/yinghli/gcp-loadbalancer-operator/api/v1alpha1
+  domain: network.k8s.io
+  group: network
+  kind: AliasIPConfig
+  path: asia-southeast1-docker.pkg.dev/flius-vpc-3/flius-k8s-repo/k8s-lb-operator/api/v1alpha1
   version: v1alpha1
 version: "3"

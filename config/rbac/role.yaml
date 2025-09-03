@@ -15,14 +15,6 @@ rules:
   - ""
   resources:
   - nodes
-  - pods
-  verbs:
-  - get
-  - list
-  - watch
-- apiGroups:
-  - ""
-  resources:
   - services
   verbs:
   - get
@@ -30,6 +22,40 @@ rules:
   - patch
   - update
   - watch
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - network.k8s.io
+  resources:
+  - aliasipconfigs
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - network.k8s.io
+  resources:
+  - aliasipconfigs/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - network.k8s.io
+  resources:
+  - aliasipconfigs/status
+  verbs:
+  - get
+  - patch
+  - update
 - apiGroups:
   - networking.io
   resources:

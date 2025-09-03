@@ -1,86 +1,97 @@
-# GCP LoadBalancer Operator
+# Unified GCP Kubernetes Operator
 
-A Kubernetes Operator that automatically creates GCP Network Load Balancers for services annotated with specific labels.
+A unified Kubernetes operator that combines two essential functionalities for GCP-based Kubernetes clusters:
 
-## 功能特性
+1. **Alias IP Management**: Automatically assigns GCE alias IP ranges to nodes based on Cilium-assigned pod CIDRs
+2. **Load Balancer Management**: Creates and manages GCP Network Load Balancers for Kubernetes services
 
-- 🚀 自动为标记的 Service 创建 GCP 网络负载均衡器
-- 🔄 自动管理非托管实例组和节点成员
-- 🛡️ 配置防火墙规则和健康检查
-- 📊 支持多端口和多协议配置
-- ♻️ 资源生命周期管理（创建、更新、删除）
+## Features
 
-## 架构概览
+### Alias IP Management
+- 🔧 Automatically assigns alias IP ranges to GCE instances based on Kubernetes node pod CIDRs
+- 🔄 Synchronizes with Cilium CNI pod CIDR allocations
+- 🛡️ Prevents duplicate IP assignments by checking actual GCE state
+- 📊 Supports multiple alias IP ranges per node
+
+### Load Balancer Management
+- 🚀 Automatically creates GCP Network Load Balancers for annotated services
+- 🔄 Manages unmanaged instance groups and node membership
+- 🛡️ Configures firewall rules and health checks
+- 📊 Supports both external and internal load balancers
+- ♻️ Full resource lifecycle management (create, update, delete)
+
+## Architecture
 
 ```
-Kubernetes Service (with annotation) 
-    ↓
-LoadBalancer Controller
-    ↓
-GCP Resources:
-  - Network Load Balancer
-  - Unmanaged Instance Groups  
-  - Health Checks
-  - Firewall Rules
+┌─────────────────────────────────────────────────────────┐
+│                   Unified Operator                       │
+├─────────────────────────┬───────────────────────────────┤
+│  AliasIPConfig Controller│   LoadBalancer Controller     │
+│                         │                               │
+│  Watches: Nodes         │   Watches: Services          │
+│  Creates: Alias IPs     │   Creates: LoadBalancers    │
+│  on GCE instances       │   Creates: Instance Groups  │
+│                         │   Creates: Firewall Rules   │
+└─────────────────────────┴───────────────────────────────┘
+                                  │
+                                  ▼
+                         GCP Infrastructure
 ```
 
-## 快速开始
+## Prerequisites
 
-### 前置条件
-
-- Kubernetes 集群 (v1.19+)
-- Go 1.19+
+- Kubernetes cluster (v1.19+)
+- Go 1.24+
 - kubectl
-- gcloud CLI
-- GCP 项目和服务账号
+- gcloud CLI configured
+- GCP project with appropriate permissions
+- Cilium CNI (for alias IP functionality)
 
-### 安装步骤
+## Installation
 
-1. **克隆仓库**
+### Build and Deploy
+
 ```bash
-git clone https://github.com/yinghli/gcp-loadbalancer-operator.git
-cd gcp-loadbalancer-operator
-```
+# Clone the repository
+git clone <repository-url>
+cd k8s-lb-operator
 
-2. **配置 GCP 凭据**
-```bash
-# 创建服务账号
-gcloud iam service-accounts create gcp-lb-operator \
-  --display-name="GCP LoadBalancer Operator"
+# Build and push image
+make docker-build docker-push IMG=<registry>/unified-operator:latest
 
-# 授予权限
-export GCP_PROJECT_ID="your-project-id"
-gcloud projects add-iam-policy-binding ${GCP_PROJECT_ID} \
-  --member="serviceAccount:gcp-lb-operator@${GCP_PROJECT_ID}.iam.gserviceaccount.com" \
-  --role="roles/compute.networkAdmin"
-
-# 创建密钥
-gcloud iam service-accounts keys create key.json \
-  --iam-account=gcp-lb-operator@${GCP_PROJECT_ID}.iam.gserviceaccount.com
-```
-
-3. **安装 CRD**
-```bash
+# Install CRDs
 make install
+
+# Deploy the operator
+make deploy IMG=<registry>/unified-operator:latest
 ```
 
-4. **部署 Operator**
-```bash
-# 创建命名空间
-kubectl create namespace gcp-lb-system
+## Usage
 
-# 创建 Secret
-kubectl create secret generic gcp-credentials \
-  --from-file=key.json=./key.json \
-  -n gcp-lb-system
+### Alias IP Configuration
 
-# 部署
-make deploy IMG=gcr.io/${GCP_PROJECT_ID}/gcp-loadbalancer-operator:latest
+1. Create an AliasIPConfig resource:
+
+```yaml
+apiVersion: network.k8s.io/v1alpha1
+kind: AliasIPConfig
+metadata:
+  name: cluster-wide-config
+spec:
+  ipAliasRangeName: "your-subnet-secondary-range-name"
 ```
 
-## 使用示例
+The operator will:
+- Watch all nodes in the cluster
+- Detect Cilium-assigned pod CIDRs from `node.Spec.PodCIDR`
+- Assign the CIDR as an alias IP range on the corresponding GCE instance
+- Handle multiple alias IPs and prevent conflicts
 
-### 通过 Service 注解创建负载均衡器
+### Load Balancer Configuration
+
+#### Option 1: Service Annotation
+
+Annotate your service to automatically create a load balancer:
 
 ```yaml
 apiVersion: v1
@@ -101,7 +112,9 @@ spec:
     nodePort: 30080
 ```
 
-### 直接创建 LoadBalancer 资源
+#### Option 2: LoadBalancer CRD
+
+Create a LoadBalancer resource directly:
 
 ```yaml
 apiVersion: networking.io/v1alpha1
@@ -113,6 +126,7 @@ spec:
   serviceNamespace: default
   region: us-central1
   zone: us-central1-a
+  loadBalancerType: External  # or Internal
   ports:
   - protocol: TCP
     port: 80
@@ -127,90 +141,99 @@ spec:
     - 0.0.0.0/0
 ```
 
-## 配置说明
+## Configuration
 
-### Service 注解
+### Operator Flags
 
-| 注解 | 说明 | 默认值 |
-|------|------|--------|
-| `loadbalancer.io/expose` | 是否创建负载均衡器 | false |
-| `loadbalancer.io/region` | GCP 区域 | us-central1 |
-| `loadbalancer.io/zone` | GCP 可用区 | us-central1-a |
-| `loadbalancer.io/source-ranges` | 允许的源 IP 范围 | 0.0.0.0/0 |
-| `loadbalancer.io/tags` | 防火墙规则标签 | - |
+- `--gcp-project`: GCP Project ID (can also use GCP_PROJECT_ID env var)
+- `--gcp-region`: Default GCP region (default: us-central1)
+- `--gcp-zone`: Default GCP zone (default: us-central1-a)
+- `--metrics-bind-address`: Metrics endpoint address
+- `--health-probe-bind-address`: Health probe address
+- `--leader-elect`: Enable leader election
 
-## 开发
+### Service Annotations
 
-### 本地运行
+| Annotation | Description | Default |
+|------------|-------------|---------|
+| `loadbalancer.io/expose` | Create load balancer | false |
+| `loadbalancer.io/region` | GCP region | us-central1 |
+| `loadbalancer.io/zone` | GCP zone | us-central1-a |
+| `loadbalancer.io/source-ranges` | Allowed source IPs | 0.0.0.0/0 |
+
+## Development
+
+### Running Locally
 
 ```bash
-# 设置环境变量
+# Set GCP credentials
 export GOOGLE_APPLICATION_CREDENTIALS=/path/to/key.json
 export GCP_PROJECT_ID="your-project-id"
 
-# 运行控制器
+# Run the operator
 make run
 ```
 
-### 运行测试
+### Running Tests
 
 ```bash
 make test
 ```
 
-### 构建镜像
+## Troubleshooting
+
+### Check Operator Logs
 
 ```bash
-make docker-build IMG=gcr.io/${GCP_PROJECT_ID}/gcp-loadbalancer-operator:latest
-make docker-push IMG=gcr.io/${GCP_PROJECT_ID}/gcp-loadbalancer-operator:latest
+kubectl logs -n k8s-lb-operator-system deployment/k8s-lb-operator-controller-manager -f
 ```
 
-## 故障排除
-
-### 查看日志
+### Check Alias IP Assignments
 
 ```bash
-kubectl logs -n gcp-lb-system deployment/gcp-loadbalancer-controller-manager -f
+# View AliasIPConfig status
+kubectl get aliasipconfig -A
+kubectl describe aliasipconfig cluster-wide-config
+
+# Check GCE instance alias IPs
+gcloud compute instances describe <instance-name> \
+  --zone=<zone> \
+  --format="value(networkInterfaces[0].aliasIpRanges[].ipCidrRange)"
 ```
 
-### 查看 LoadBalancer 状态
+### Check Load Balancers
 
 ```bash
+# View LoadBalancer resources
 kubectl get loadbalancers -A
 kubectl describe loadbalancer <name>
+
+# Check GCP resources
+gcloud compute forwarding-rules list --region=<region>
+gcloud compute backend-services list --region=<region>
+gcloud compute instance-groups list --zones=<zone>
 ```
 
-### 验证 GCP 资源
+## Contributing
 
-```bash
-gcloud compute forwarding-rules list --region=us-central1
-gcloud compute backend-services list --region=us-central1
-gcloud compute instance-groups unmanaged list --zones=us-central1-a
-```
+1. Fork the repository
+2. Create your feature branch (`git checkout -b feature/amazing-feature`)
+3. Commit your changes (`git commit -m 'Add some amazing feature'`)
+4. Push to the branch (`git push origin feature/amazing-feature`)
+5. Open a Pull Request
 
-## 项目结构
+## License
 
-```
-.
-├── api/                    # API 定义
-│   └── v1alpha1/          # CRD 类型定义
-├── config/                 # Kubernetes 配置
-│   ├── crd/               # CRD 清单
-│   ├── manager/           # Controller Manager 配置
-│   ├── rbac/              # RBAC 权限配置
-│   └── samples/           # 示例配置
-├── controllers/            # 控制器实现
-├── pkg/                    # 库代码
-│   └── gcp/               # GCP 客户端
-├── Dockerfile             # 容器镜像定义
-├── Makefile               # 构建脚本
-└── main.go                # 程序入口
-```
+Copyright 2025.
 
-## 贡献
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
 
-欢迎提交 Issue 和 Pull Request！
+    http://www.apache.org/licenses/LICENSE-2.0
 
-## 许可证
-
-Apache License 2.0
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.

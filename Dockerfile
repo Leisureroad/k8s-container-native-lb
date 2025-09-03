@@ -1,5 +1,7 @@
 # Build the manager binary
-FROM golang:1.19 as builder
+FROM golang:1.24 AS builder
+ARG TARGETOS
+ARG TARGETARCH
 
 WORKDIR /workspace
 # Copy the Go Modules manifests
@@ -10,33 +12,27 @@ COPY go.sum go.sum
 RUN go mod download
 
 # Copy the go source
-COPY main.go main.go
+COPY cmd/main.go cmd/main.go
 COPY api/ api/
-COPY controllers/ controllers/
-COPY pkg/ pkg/
+COPY internal/ internal/
 
 # Build
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -a -o manager main.go
+# the GOARCH has not a default value to allow the binary be built according to the host where the command
+# was called. For example, if we call make docker-build in a local env which has the Apple Silicon M1 SO
+# the docker BUILDPLATFORM arg will be linux/arm64 when for Apple x86 it will be linux/amd64. Therefore,
+# by leaving it empty we can ensure that the container and binary shipped on it will have the same platform.
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o manager cmd/main.go
 
-# Use distroless as minimal base image to package the manager binary
-# Refer to https://github.com/GoogleContainerTools/distroless for more details
-FROM gcr.io/google.com/cloudsdktool/cloud-sdk:alpine
-RUN apk add --no-cache ca-certificates
+# Use Google Cloud SDK image as the base for the final image
+FROM google/cloud-sdk:slim
 
-# Create a non-root user with home directory and necessary permissions
-RUN adduser -D -u 65532 -h /home/nonroot nonroot
-
-# Create necessary directories for gcloud with proper permissions
-RUN mkdir -p /home/nonroot/.config/gcloud /home/nonroot/.kube && \
-    chown -R 65532:65532 /home/nonroot
-
-WORKDIR /home/nonroot
+# Copy the built manager binary from the builder stage
 COPY --from=builder /workspace/manager /manager
 
-# Set HOME environment variable
-ENV HOME=/home/nonroot
-ENV CLOUDSDK_CONFIG=/home/nonroot/.config/gcloud
+# Create a non-root user and switch to them
+# The user ID 65532 is the same as the distroless nonroot user
+RUN useradd --uid 65532 --user-group --create-home --shell /bin/false nonroot
+USER 65532
 
-USER 65532:65532
-
+# Set the entrypoint to run the manager
 ENTRYPOINT ["/manager"]
