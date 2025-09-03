@@ -14,7 +14,7 @@ metadata:
     
     # LoadBalancer configuration
     loadbalancer.io/region: "asia-southeast1"
-    loadbalancer.io/zone: "asia-southeast1-a"
+    loadbalancer.io/zone: "asia-southeast1-b"
     
     # Optional: Source ranges for internal traffic (default to private ranges)
     loadbalancer.io/source-ranges: "10.0.0.0/8,172.16.0.0/12"
