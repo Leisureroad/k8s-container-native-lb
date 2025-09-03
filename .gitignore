@@ -38,6 +38,11 @@ kubeconfig
 .env
 .env.local
 
+# Credentials
+key.json
+*.json.key
+*-key.json
+
 # Build artifacts
 dist/
 build/
