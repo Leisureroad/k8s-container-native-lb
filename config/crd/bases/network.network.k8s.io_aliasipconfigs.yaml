@@ -45,16 +45,8 @@ spec:
                   IPAliasRangeName is the name of the pre-defined secondary IP range in the VPC subnetwork.
                   This name will be used when assigning the node's pod CIDR to the GCE instance.
                 type: string
-              projectID:
-                description: ProjectID is the GCP project ID.
-                type: string
-              region:
-                description: Region is the GCP region where the nodes are located.
-                type: string
             required:
             - ipAliasRangeName
-            - projectID
-            - region
             type: object
           status:
             description: AliasIPConfigStatus defines the observed state of AliasIPConfig

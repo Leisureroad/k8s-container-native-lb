@@ -4,6 +4,4 @@ metadata:
   # 控制器代码目前只认这个名字的配置
   name: cluster-wide-config
 spec:
-  projectID: "flius-vpc-3"  # <-- 替换成您的 GCP 项目 ID
-  region: "asia-southeast1"  # <-- 替换成您的 GCP 区域
   ipAliasRangeName: "asia-southeast1-sub-1-pod"  # <-- 预定义的二级 IP 范围名称

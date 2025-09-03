@@ -22,14 +22,6 @@ import (
 
 // AliasIPConfigSpec defines the desired state of AliasIPConfig
 type AliasIPConfigSpec struct {
-	// ProjectID is the GCP project ID.
-	// +kubebuilder:validation:Required
-	ProjectID string `json:"projectID"`
-
-	// Region is the GCP region where the nodes are located.
-	// +kubebuilder:validation:Required
-	Region string `json:"region"`
-
 	// IPAliasRangeName is the name of the pre-defined secondary IP range in the VPC subnetwork.
 	// This name will be used when assigning the node's pod CIDR to the GCE instance.
 	// +kubebuilder:validation:Required

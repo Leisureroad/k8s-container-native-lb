@@ -37,10 +37,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
-const (
-	NodeAliasIPAssignedAnnotation = "network.k8s.io/alias-ip-assigned"
-)
-
 // AliasIPConfigReconciler reconciles a AliasIPConfig object
 type AliasIPConfigReconciler struct {
 	client.Client
@@ -66,13 +62,7 @@ func (r *AliasIPConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, err
 	}
 
-	// 2. Check if the node has already been processed
-	if _, ok := node.Annotations[NodeAliasIPAssignedAnnotation]; ok {
-		logger.Info("Node already has an alias IP assigned, skipping.", "node", node.Name)
-		return ctrl.Result{}, nil
-	}
-
-	// 3. Fetch the AliasIPConfig configuration
+	// 2. Fetch the AliasIPConfig configuration
 	var configList networkv1alpha1.AliasIPConfigList
 	if err := r.List(ctx, &configList, &client.ListOptions{}); err != nil {
 		logger.Error(err, "Failed to list AliasIPConfig resources")
@@ -84,68 +74,113 @@ func (r *AliasIPConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 	config := configList.Items[0]
 
-	// 4. Check if node has a valid ProviderID
+	// 3. Check if node has a valid ProviderID
 	if node.Spec.ProviderID == "" {
 		logger.Info("Node has no ProviderID, skipping alias IP assignment", "node", node.Name)
 		return ctrl.Result{}, nil
 	}
 
-	// 5. Check if node has a PodCIDR assigned by Cilium
+	// 4. Check if node has a PodCIDR assigned by Cilium
 	if node.Spec.PodCIDR == "" {
 		logger.Info("Node has no PodCIDR assigned, skipping alias IP assignment", "node", node.Name)
 		return ctrl.Result{}, nil
 	}
 
-	// 6. Parse provider ID to get instance name and zone
+	// 5. Parse provider ID to get instance name and zone
 	zone, instanceName, err := parseProviderID(node.Spec.ProviderID)
 	if err != nil {
 		logger.Error(err, "Failed to parse ProviderID", "ProviderID", node.Spec.ProviderID)
 		return ctrl.Result{}, err
 	}
 
-	// 7. Check if GCE instance already has alias IPs for this range
-	existingAliasIPs, err := getInstanceAliasIPs(config.Spec.ProjectID, zone, instanceName, config.Spec.IPAliasRangeName)
+	// 6. Get the project ID
+	projectID, err := getProjectID()
+	if err != nil {
+		logger.Error(err, "Failed to get project ID")
+		return ctrl.Result{}, err
+	}
+
+	// 7. Check if GCE instance has the correct alias IP configuration
+	allAliasIPs, err := getAllInstanceAliasIPs(projectID, zone, instanceName)
 	if err != nil {
 		logger.Error(err, "Failed to check existing alias IPs", "instance", instanceName)
 		return ctrl.Result{}, err
 	}
 
-	if len(existingAliasIPs) > 0 {
-		logger.Info("GCE instance already has alias IPs for this range, skipping allocation", 
+	// Check if alias IP configuration is correct:
+	// 1. Should have exactly one alias IP for our managed range
+	// 2. That alias IP should match the node's pod CIDR
+	// 3. No other alias IPs should exist
+	needsUpdate := false
+	hasCorrectAliasIP := false
+	var incorrectAliasIPs []aliasIPInfo
+
+	for _, aliasIP := range allAliasIPs {
+		if aliasIP.RangeName == config.Spec.IPAliasRangeName {
+			if aliasIP.CIDR == node.Spec.PodCIDR {
+				hasCorrectAliasIP = true
+			} else {
+				// Wrong CIDR for our managed range
+				needsUpdate = true
+				incorrectAliasIPs = append(incorrectAliasIPs, aliasIP)
+			}
+		} else {
+			// Alias IP from a different range that we don't manage
+			needsUpdate = true
+			incorrectAliasIPs = append(incorrectAliasIPs, aliasIP)
+		}
+	}
+
+	// If we don't have the correct alias IP, we need to update
+	if !hasCorrectAliasIP {
+		needsUpdate = true
+	}
+
+	// If everything is correct, just update status and return
+	if hasCorrectAliasIP && len(incorrectAliasIPs) == 0 {
+		logger.Info("GCE instance has the correct alias IP configuration", 
 			"node", node.Name, 
 			"instance", instanceName, 
-			"existingAliasIPs", existingAliasIPs,
+			"podCIDR", node.Spec.PodCIDR,
 			"rangeName", config.Spec.IPAliasRangeName)
 		
 		// Update the config status with the existing assignment
 		if config.Status.AssignedCIDRs == nil {
 			config.Status.AssignedCIDRs = make(map[string]string)
 		}
-		config.Status.AssignedCIDRs[node.Name] = existingAliasIPs[0] // Use the first alias IP
+		config.Status.AssignedCIDRs[node.Name] = node.Spec.PodCIDR
 		if err := r.Status().Update(ctx, &config); err != nil {
 			logger.Error(err, "Failed to update AliasIPConfig status")
-			return ctrl.Result{}, err
-		}
-
-		// Annotate the node as processed
-		patch := client.MergeFrom(node.DeepCopy())
-		if node.Annotations == nil {
-			node.Annotations = make(map[string]string)
-		}
-		node.Annotations[NodeAliasIPAssignedAnnotation] = "true"
-		if err := r.Patch(ctx, &node, patch); err != nil {
-			logger.Error(err, "Failed to patch Node with annotation")
 			return ctrl.Result{}, err
 		}
 
 		return ctrl.Result{}, nil
 	}
 
-	// 8. Execute gcloud command to add alias IP
-	logger.Info("Assigning Alias IP to node", "node", node.Name, "cidr", node.Spec.PodCIDR, "gcpInstance", instanceName, "zone", zone)
-	if err := runGcloudCommand(config.Spec.ProjectID, zone, instanceName, config.Spec.IPAliasRangeName, node.Spec.PodCIDR); err != nil {
-		logger.Error(err, "Failed to execute gcloud command")
-		return ctrl.Result{}, err
+	// Log what needs to be fixed
+	if len(incorrectAliasIPs) > 0 {
+		logger.Info("GCE instance has incorrect alias IPs that will be removed", 
+			"node", node.Name, 
+			"instance", instanceName, 
+			"incorrectAliasIPs", incorrectAliasIPs,
+			"expectedPodCIDR", node.Spec.PodCIDR,
+			"rangeName", config.Spec.IPAliasRangeName)
+	}
+	if !hasCorrectAliasIP {
+		logger.Info("GCE instance missing the correct alias IP", 
+			"node", node.Name, 
+			"instance", instanceName, 
+			"expectedPodCIDR", node.Spec.PodCIDR,
+			"rangeName", config.Spec.IPAliasRangeName)
+	}
+
+	// 8. Update alias IP configuration if needed
+	if needsUpdate {
+		logger.Info("Updating Alias IP configuration for node", "node", node.Name, "cidr", node.Spec.PodCIDR, "gcpInstance", instanceName, "zone", zone)
+		if err := runGcloudCommand(projectID, zone, instanceName, config.Spec.IPAliasRangeName, node.Spec.PodCIDR); err != nil {
+			logger.Error(err, "Failed to execute gcloud command")
+			return ctrl.Result{}, err
+		}
 	}
 
 	// 9. Update the config status with the new assignment
@@ -158,23 +193,17 @@ func (r *AliasIPConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, err
 	}
 
-	// 10. Annotate the node as processed
-	patch := client.MergeFrom(node.DeepCopy())
-	if node.Annotations == nil {
-		node.Annotations = make(map[string]string)
-	}
-	node.Annotations[NodeAliasIPAssignedAnnotation] = "true"
-	if err := r.Patch(ctx, &node, patch); err != nil {
-		logger.Error(err, "Failed to patch Node with annotation")
-		return ctrl.Result{}, err
-	}
-
 	logger.Info("Successfully assigned alias IP to node", "node", node.Name, "cidr", node.Spec.PodCIDR)
 	return ctrl.Result{}, nil
 }
 
 
-func getInstanceAliasIPs(project, zone, instance, ipAliasRangeName string) ([]string, error) {
+type aliasIPInfo struct {
+	RangeName string
+	CIDR      string
+}
+
+func getAllInstanceAliasIPs(project, zone, instance string) ([]aliasIPInfo, error) {
 	cmd := exec.Command("gcloud", "compute", "instances", "describe", instance,
 		"--zone="+zone,
 		"--project="+project,
@@ -185,22 +214,27 @@ func getInstanceAliasIPs(project, zone, instance, ipAliasRangeName string) ([]st
 		return nil, fmt.Errorf("failed to describe instance: %s, output: %s", err, string(output))
 	}
 
-	// Parse JSON output to extract alias IPs for the specified range name
+	// Parse JSON output to extract all alias IPs
 	var instanceData map[string]interface{}
 	if err := json.Unmarshal(output, &instanceData); err != nil {
 		return nil, fmt.Errorf("failed to parse instance data: %w", err)
 	}
 
-	var aliasIPs []string
+	var aliasIPs []aliasIPInfo
 	if networkInterfaces, ok := instanceData["networkInterfaces"].([]interface{}); ok && len(networkInterfaces) > 0 {
 		if ni, ok := networkInterfaces[0].(map[string]interface{}); ok {
 			if aliasIpRanges, ok := ni["aliasIpRanges"].([]interface{}); ok {
 				for _, aliasRange := range aliasIpRanges {
 					if ar, ok := aliasRange.(map[string]interface{}); ok {
-						if rangeName, ok := ar["subnetworkRangeName"].(string); ok && rangeName == ipAliasRangeName {
-							if ipCidr, ok := ar["ipCidrRange"].(string); ok {
-								aliasIPs = append(aliasIPs, ipCidr)
-							}
+						info := aliasIPInfo{}
+						if rangeName, ok := ar["subnetworkRangeName"].(string); ok {
+							info.RangeName = rangeName
+						}
+						if ipCidr, ok := ar["ipCidrRange"].(string); ok {
+							info.CIDR = ipCidr
+						}
+						if info.RangeName != "" && info.CIDR != "" {
+							aliasIPs = append(aliasIPs, info)
 						}
 					}
 				}
@@ -212,43 +246,13 @@ func getInstanceAliasIPs(project, zone, instance, ipAliasRangeName string) ([]st
 }
 
 func runGcloudCommand(project, zone, instance, ipAliasRangeName, cidr string) error {
-	// First, get existing alias IPs for other ranges (to preserve them)
-	cmd := exec.Command("gcloud", "compute", "instances", "describe", instance,
+	// Only set the alias IP for our managed range, removing all others
+	cmd := exec.Command("gcloud", "compute", "instances", "network-interfaces", "update", instance,
 		"--zone="+zone,
 		"--project="+project,
-		"--format=value(networkInterfaces[0].aliasIpRanges[].subnetworkRangeName,networkInterfaces[0].aliasIpRanges[].ipCidrRange)",
+		"--aliases", fmt.Sprintf("%s:%s", ipAliasRangeName, cidr),
 	)
 	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("failed to get existing alias IPs: %s, output: %s", err, string(output))
-	}
-
-	// Parse existing alias IPs and build the new aliases string
-	var aliasArgs []string
-	if len(output) > 0 {
-		lines := strings.Split(strings.TrimSpace(string(output)), "\n")
-		for _, line := range lines {
-			if line == "" {
-				continue
-			}
-			parts := strings.Fields(line)
-			if len(parts) == 2 && parts[0] != ipAliasRangeName {
-				// Preserve existing alias IPs from other ranges
-				aliasArgs = append(aliasArgs, fmt.Sprintf("%s:%s", parts[0], parts[1]))
-			}
-		}
-	}
-	
-	// Add the new alias IP for this range
-	aliasArgs = append(aliasArgs, fmt.Sprintf("%s:%s", ipAliasRangeName, cidr))
-	
-	// Update the instance with all alias IPs
-	cmd = exec.Command("gcloud", "compute", "instances", "network-interfaces", "update", instance,
-		"--zone="+zone,
-		"--project="+project,
-		"--aliases", strings.Join(aliasArgs, ";"),
-	)
-	output, err = cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("gcloud command failed: %s, output: %s", err, string(output))
 	}
@@ -268,6 +272,25 @@ func parseProviderID(providerID string) (zone, instance string, err error) {
 	return zone, instance, nil
 }
 
+// getProjectID retrieves the GCP project ID from metadata service or gcloud config
+func getProjectID() (string, error) {
+	// First try to get from GCE metadata service
+	cmd := exec.Command("curl", "-s", "-H", "Metadata-Flavor: Google", 
+		"http://metadata.google.internal/computeMetadata/v1/project/project-id")
+	output, err := cmd.Output()
+	if err == nil && len(output) > 0 {
+		return strings.TrimSpace(string(output)), nil
+	}
+
+	// Fallback to gcloud config
+	cmd = exec.Command("gcloud", "config", "get-value", "project")
+	output, err = cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("failed to get project ID: %w", err)
+	}
+	return strings.TrimSpace(string(output)), nil
+}
+
 
 func (r *AliasIPConfigReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// Reconcile all nodes on startup and when nodes are created
@@ -276,12 +299,8 @@ func (r *AliasIPConfigReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			return true
 		},
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			// Only reconcile if the node doesn't have the annotation yet
-			if node, ok := e.ObjectNew.(*corev1.Node); ok {
-				_, hasAnnotation := node.Annotations[NodeAliasIPAssignedAnnotation]
-				return !hasAnnotation
-			}
-			return false
+			// Reconcile on any node update to check if alias IP needs to be updated
+			return true
 		},
 		DeleteFunc: func(e event.DeleteEvent) bool {
 			return false
