@@ -476,7 +476,7 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 
 func (r *LoadBalancerReconciler) deleteExternalResources(ctx context.Context, lb *networkingv1alpha1.LoadBalancer) error {
 	lbName := fmt.Sprintf("%s-%s", lb.Namespace, lb.Name)
-	return r.GCPClient.DeleteLoadBalancer(ctx, lbName)
+	return r.GCPClient.DeleteLoadBalancer(ctx, lbName, lb.Spec.Zone)
 }
 
 func (r *LoadBalancerReconciler) getPodsForService(ctx context.Context, service *corev1.Service) ([]corev1.Pod, error) {
