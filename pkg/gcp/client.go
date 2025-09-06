@@ -631,25 +631,22 @@ func (c *Client) DeleteLoadBalancer(ctx context.Context, name string) error {
 		)
 	}
 
-	// Delete instance groups (we'll attempt to delete any that match the pattern)
-	output, _ := c.executeGCloudCommand(ctx,
-		"compute", "instance-groups", "unmanaged", "list",
-		"--zones", c.Zone,
-		"--filter", fmt.Sprintf("name:%s-ig-*", name),
+	// Delete instance groups
+	// The instance group is created with the pattern: {lbName}-ig
+	igName := fmt.Sprintf("%s-ig", name)
+	_, err := c.executeGCloudCommand(ctx,
+		"compute", "instance-groups", "unmanaged", "describe", igName,
+		"--zone", c.Zone,
 		"--format", "value(name)",
 	)
-
-	if output != "" {
-		igNames := strings.Split(strings.TrimSpace(output), "\n")
-		for _, igName := range igNames {
-			if igName != "" {
-				c.executeGCloudCommand(ctx,
-					"compute", "instance-groups", "unmanaged", "delete", igName,
-					"--zone", c.Zone,
-					"--quiet",
-				)
-			}
-		}
+	
+	// If the instance group exists, delete it
+	if err == nil {
+		c.executeGCloudCommand(ctx,
+			"compute", "instance-groups", "unmanaged", "delete", igName,
+			"--zone", c.Zone,
+			"--quiet",
+		)
 	}
 
 	return nil
