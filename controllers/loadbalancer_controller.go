@@ -342,19 +342,32 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 		r.Log.Info("Finding Cilium-created backend service",
 			"service", service.Name,
 			"namespace", service.Namespace,
-			"type", loadBalancingScheme)
+			"type", loadBalancingScheme,
+			"lbDeletionTimestamp", lb.DeletionTimestamp,
+			"serviceDeletionTimestamp", service.DeletionTimestamp,
+			"serviceType", service.Spec.Type)
 
 		ciliumBS, findErr := r.GCPClient.FindCiliumBackendService(ctx, service.Name, service.Namespace, lb.Spec.Region)
 		if findErr != nil {
 			if isInternalLB {
-				// Check if the LoadBalancer is being deleted
-				if lb.DeletionTimestamp != nil {
+				// Check if the LoadBalancer or Service is being deleted
+				if lb.DeletionTimestamp != nil || service.DeletionTimestamp != nil {
 					// During deletion, the backend service might already be gone
 					r.Log.Info("Cilium backend service not found during deletion, skipping",
 						"service", service.Name,
 						"namespace", service.Namespace)
 					return nil, nil
 				}
+				
+				// Also check if the service no longer has LoadBalancer type (being deleted/modified)
+				if service.Spec.Type != corev1.ServiceTypeLoadBalancer {
+					r.Log.Info("Service is no longer LoadBalancer type, skipping",
+						"service", service.Name,
+						"namespace", service.Namespace,
+						"type", service.Spec.Type)
+					return nil, nil
+				}
+				
 				// For ILB, this is a critical error - we must use Cilium's backend service
 				return nil, fmt.Errorf("failed to find Cilium backend service for ILB: %w", findErr)
 			}
