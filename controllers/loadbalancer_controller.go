@@ -199,6 +199,12 @@ func (r *LoadBalancerReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, err
 	}
 
+	// Check if result is nil (e.g., during deletion)
+	if result == nil {
+		log.Info("GCP reconciliation returned nil result, likely during deletion")
+		return ctrl.Result{}, nil
+	}
+
 	// Update status with success
 	// For Cilium-managed LBs, use the Cilium-provided IP
 	lbIP := result.PublicIP
@@ -341,6 +347,14 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 		ciliumBS, findErr := r.GCPClient.FindCiliumBackendService(ctx, service.Name, service.Namespace, lb.Spec.Region)
 		if findErr != nil {
 			if isInternalLB {
+				// Check if the LoadBalancer is being deleted
+				if lb.DeletionTimestamp != nil {
+					// During deletion, the backend service might already be gone
+					r.Log.Info("Cilium backend service not found during deletion, skipping",
+						"service", service.Name,
+						"namespace", service.Namespace)
+					return nil, nil
+				}
 				// For ILB, this is a critical error - we must use Cilium's backend service
 				return nil, fmt.Errorf("failed to find Cilium backend service for ILB: %w", findErr)
 			}
