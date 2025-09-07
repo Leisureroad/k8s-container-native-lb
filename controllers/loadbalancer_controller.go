@@ -75,8 +75,20 @@ func (r *LoadBalancerReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		// The object is not being deleted, so if it does not have our finalizer,
 		// then lets add the finalizer and update the object.
 		if !controllerutil.ContainsFinalizer(lb, finalizerName) {
-			controllerutil.AddFinalizer(lb, finalizerName)
-			if err := r.Update(ctx, lb); err != nil {
+			// Add finalizer with retry on conflict
+			if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				// Get the latest version
+				latestLB := &networkingv1alpha1.LoadBalancer{}
+				if err := r.Get(ctx, client.ObjectKey{Name: lb.Name, Namespace: lb.Namespace}, latestLB); err != nil {
+					return err
+				}
+				// Add finalizer if not present
+				if !controllerutil.ContainsFinalizer(latestLB, finalizerName) {
+					controllerutil.AddFinalizer(latestLB, finalizerName)
+					return r.Update(ctx, latestLB)
+				}
+				return nil
+			}); err != nil {
 				return ctrl.Result{}, err
 			}
 		}
@@ -91,8 +103,16 @@ func (r *LoadBalancerReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			}
 
 			// remove our finalizer from the list and update it.
-			controllerutil.RemoveFinalizer(lb, finalizerName)
-			if err := r.Update(ctx, lb); err != nil {
+			if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				// Get the latest version
+				latestLB := &networkingv1alpha1.LoadBalancer{}
+				if err := r.Get(ctx, client.ObjectKey{Name: lb.Name, Namespace: lb.Namespace}, latestLB); err != nil {
+					return err
+				}
+				// Remove finalizer
+				controllerutil.RemoveFinalizer(latestLB, finalizerName)
+				return r.Update(ctx, latestLB)
+			}); err != nil {
 				return ctrl.Result{}, err
 			}
 		}
@@ -135,8 +155,20 @@ func (r *LoadBalancerReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		for _, ingress := range service.Status.LoadBalancer.Ingress {
 			if ingress.IP != "" && ingress.IP != ciliumLBIP {
 				ciliumLBIP = ingress.IP
-				lb.Annotations["loadbalancer.io/cilium-lb-ip"] = ciliumLBIP
-				if err := r.Update(ctx, lb); err != nil {
+				// Update annotation with retry on conflict
+				if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+					// Get the latest version
+					latestLB := &networkingv1alpha1.LoadBalancer{}
+					if err := r.Get(ctx, client.ObjectKey{Name: lb.Name, Namespace: lb.Namespace}, latestLB); err != nil {
+						return err
+					}
+					// Update annotation
+					if latestLB.Annotations == nil {
+						latestLB.Annotations = make(map[string]string)
+					}
+					latestLB.Annotations["loadbalancer.io/cilium-lb-ip"] = ciliumLBIP
+					return r.Update(ctx, latestLB)
+				}); err != nil {
 					log.Error(err, "Failed to update LoadBalancer annotation with new Cilium IP")
 				}
 			}
@@ -181,10 +213,22 @@ func (r *LoadBalancerReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 
 	r.updateStatus(ctx, lb, "Ready", lbIP, statusMessage)
-	lb.Status.BackendService = result.BackendService
-	lb.Status.ForwardingRule = result.ForwardingRule
-	lb.Status.InstanceGroups = result.InstanceGroups
-	if err := r.Status().Update(ctx, lb); err != nil {
+	
+	// Update status fields with retry on conflict
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		// Get the latest version of the LoadBalancer
+		latestLB := &networkingv1alpha1.LoadBalancer{}
+		if err := r.Get(ctx, client.ObjectKey{Name: lb.Name, Namespace: lb.Namespace}, latestLB); err != nil {
+			return err
+		}
+		
+		// Update the additional status fields
+		latestLB.Status.BackendService = result.BackendService
+		latestLB.Status.ForwardingRule = result.ForwardingRule
+		latestLB.Status.InstanceGroups = result.InstanceGroups
+		
+		return r.Status().Update(ctx, latestLB)
+	}); err != nil {
 		log.Error(err, "Failed to update LoadBalancer status")
 		return ctrl.Result{}, err
 	}
