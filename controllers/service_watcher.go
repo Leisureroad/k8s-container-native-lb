@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -256,15 +257,35 @@ func (r *ServiceWatcher) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	}
 
 	// Update service annotations with Cilium LB information
-	if service.Annotations == nil {
-		service.Annotations = make(map[string]string)
-	}
-	service.Annotations[CiliumManagedAnnotation] = "true"
-	service.Annotations[CiliumLBIPAnnotation] = allocatedIP
-
-	if err := r.Update(ctx, service); err != nil {
-		log.Error(err, "Failed to update service annotations with Cilium LB info")
-		// Don't fail the reconciliation
+	// Update service annotations with retry on conflict
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		// Get the latest version of the service
+		latestService := &corev1.Service{}
+		if err := r.Get(ctx, client.ObjectKey{Name: service.Name, Namespace: service.Namespace}, latestService); err != nil {
+			// If service no longer exists, skip update
+			if errors.IsNotFound(err) {
+				return nil
+			}
+			return err
+		}
+		
+		// Check if service is being deleted
+		if latestService.DeletionTimestamp != nil {
+			log.Info("Service is being deleted, skipping annotation update")
+			return nil
+		}
+		
+		// Update annotations
+		if latestService.Annotations == nil {
+			latestService.Annotations = make(map[string]string)
+		}
+		latestService.Annotations[CiliumManagedAnnotation] = "true"
+		latestService.Annotations[CiliumLBIPAnnotation] = allocatedIP
+		
+		return r.Update(ctx, latestService)
+	}); err != nil {
+		log.Error(err, "Failed to update service annotations with Cilium LB info after retries")
+		// Don't fail the reconciliation - this is not critical
 	}
 
 	if isInternalLB {
