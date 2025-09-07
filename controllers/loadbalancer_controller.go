@@ -387,6 +387,24 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 
 				updateErr := r.GCPClient.UpdateBackendServiceBackends(ctx, ciliumBS.Name, lb.Spec.Region, instanceGroups, lb.Spec.Zone)
 				if updateErr != nil {
+					// Check if this is a "not found" error
+					if strings.Contains(updateErr.Error(), "was not found") {
+						if lb.DeletionTimestamp != nil || service.DeletionTimestamp != nil {
+							r.Log.Info("Cilium backend service was deleted during update (deletion in progress), skipping",
+								"backendService", ciliumBS.Name,
+								"service", service.Name,
+								"namespace", service.Namespace)
+							return nil, nil
+						}
+						// Even if not marked for deletion, the backend service might have been deleted by Cilium
+						r.Log.Warn("Cilium backend service was deleted during update, will retry",
+							"backendService", ciliumBS.Name,
+							"service", service.Name,
+							"namespace", service.Namespace,
+							"error", updateErr)
+						// Return error to retry later
+						return nil, fmt.Errorf("Cilium backend service no longer exists: %w", updateErr)
+					}
 					return nil, fmt.Errorf("failed to update Cilium backend service with instance groups: %w", updateErr)
 				}
 			}
