@@ -27,6 +27,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -518,6 +519,12 @@ func (r *LoadBalancerReconciler) getNodesForPods(ctx context.Context, pods []cor
 }
 
 func (r *LoadBalancerReconciler) updateStatus(ctx context.Context, lb *networkingv1alpha1.LoadBalancer, state, publicIP, message string) {
+	// Skip status update if object is being deleted
+	if lb.DeletionTimestamp != nil {
+		r.Log.V(1).Info("Skipping status update for LoadBalancer being deleted", "name", lb.Name)
+		return
+	}
+
 	lb.Status.State = state
 	lb.Status.PublicIP = publicIP
 	lb.Status.LastUpdated = metav1.Now()
@@ -548,9 +555,28 @@ func (r *LoadBalancerReconciler) updateStatus(ctx context.Context, lb *networkin
 		lb.Status.Conditions = append(lb.Status.Conditions, condition)
 	}
 
-	// Attempt to update status, but don't fail the reconciliation
-	if err := r.Status().Update(ctx, lb); err != nil {
-		r.Log.Error(err, "Failed to update LoadBalancer status")
+	// Attempt to update status with retry on conflict
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		// Get the latest version of the LoadBalancer
+		latestLB := &networkingv1alpha1.LoadBalancer{}
+		if err := r.Get(ctx, client.ObjectKey{Name: lb.Name, Namespace: lb.Namespace}, latestLB); err != nil {
+			// If the object no longer exists, skip the update
+			if errors.IsNotFound(err) {
+				return nil
+			}
+			return err
+		}
+
+		// Check if it's being deleted
+		if latestLB.DeletionTimestamp != nil {
+			return nil
+		}
+
+		// Update the status on the latest version
+		latestLB.Status = lb.Status
+		return r.Status().Update(ctx, latestLB)
+	}); err != nil {
+		r.Log.Error(err, "Failed to update LoadBalancer status after retries")
 	}
 }
 
