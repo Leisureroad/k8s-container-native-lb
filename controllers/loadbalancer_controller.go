@@ -19,6 +19,7 @@ package controllers
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -397,7 +398,7 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 							return nil, nil
 						}
 						// Even if not marked for deletion, the backend service might have been deleted by Cilium
-						r.Log.Warn("Cilium backend service was deleted during update, will retry",
+						r.Log.Info("Cilium backend service was deleted during update, will retry",
 							"backendService", ciliumBS.Name,
 							"service", service.Name,
 							"namespace", service.Namespace,
