@@ -461,6 +461,32 @@ func (c *Client) ListBackendServices(ctx context.Context, region string) ([]*Bac
 		return nil, err
 	}
 
+	// Handle empty output or non-JSON responses
+	output = strings.TrimSpace(output)
+	if output == "" || output == "[]" {
+		return []*BackendService{}, nil
+	}
+	
+	// Check if the output starts with a warning or error message
+	if !strings.HasPrefix(output, "[") && !strings.HasPrefix(output, "{") {
+		// If output contains warning messages, try to extract JSON part
+		lines := strings.Split(output, "\n")
+		for i, line := range lines {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "[") || strings.HasPrefix(line, "{") {
+				// Found the start of JSON, use the rest
+				output = strings.Join(lines[i:], "\n")
+				break
+			}
+		}
+		
+		// If still no JSON found, return empty list
+		if !strings.HasPrefix(output, "[") && !strings.HasPrefix(output, "{") {
+			// During deletion, it's normal to have no backend services
+			return []*BackendService{}, nil
+		}
+	}
+
 	var backendServices []*BackendService
 	if err := json.Unmarshal([]byte(output), &backendServices); err != nil {
 		return nil, fmt.Errorf("failed to parse backend services response: %w", err)
@@ -475,6 +501,11 @@ func (c *Client) FindCiliumBackendService(ctx context.Context, serviceName strin
 	backendServices, err := c.ListBackendServices(ctx, region)
 	if err != nil {
 		return nil, err
+	}
+	
+	// If no backend services exist, return not found error
+	if len(backendServices) == 0 {
+		return nil, fmt.Errorf("no backend services found in region %s", region)
 	}
 
 	// Cilium creates backend services with hash-based names (e.g., "ae715a8851d6840229ec78cca2974394")
@@ -522,6 +553,32 @@ func (c *Client) ListForwardingRules(ctx context.Context, region string) ([]*For
 	)
 	if err != nil {
 		return nil, err
+	}
+
+	// Handle empty output or non-JSON responses
+	output = strings.TrimSpace(output)
+	if output == "" || output == "[]" {
+		return []*ForwardingRule{}, nil
+	}
+	
+	// Check if the output starts with a warning or error message
+	if !strings.HasPrefix(output, "[") && !strings.HasPrefix(output, "{") {
+		// If output contains warning messages, try to extract JSON part
+		lines := strings.Split(output, "\n")
+		for i, line := range lines {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "[") || strings.HasPrefix(line, "{") {
+				// Found the start of JSON, use the rest
+				output = strings.Join(lines[i:], "\n")
+				break
+			}
+		}
+		
+		// If still no JSON found, return empty list
+		if !strings.HasPrefix(output, "[") && !strings.HasPrefix(output, "{") {
+			// During deletion, it's normal to have no forwarding rules
+			return []*ForwardingRule{}, nil
+		}
 	}
 
 	var forwardingRules []*ForwardingRule

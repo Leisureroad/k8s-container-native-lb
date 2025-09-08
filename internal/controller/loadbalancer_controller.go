@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -165,6 +166,12 @@ func (r *LoadBalancerReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		r.updateStatus(ctx, lb, "Error", "", fmt.Sprintf("GCP reconciliation failed: %v", err))
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, err
 	}
+	
+	// Check if result is nil (e.g., during deletion)
+	if result == nil {
+		log.Info("GCP reconciliation returned nil result, likely during deletion")
+		return ctrl.Result{}, nil
+	}
 
 	// Update status with success
 	// For Cilium-managed LBs, use the Cilium-provided IP
@@ -291,11 +298,32 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 		r.Log.Info("Finding Cilium-created backend service",
 			"service", service.Name,
 			"namespace", service.Namespace,
-			"type", loadBalancingScheme)
+			"type", loadBalancingScheme,
+			"lbDeletionTimestamp", lb.DeletionTimestamp,
+			"serviceDeletionTimestamp", service.DeletionTimestamp,
+			"serviceType", service.Spec.Type)
 
 		ciliumBS, findErr := r.GCPClient.FindCiliumBackendService(ctx, service.Name, service.Namespace, lb.Spec.Region)
 		if findErr != nil {
 			if isInternalLB {
+				// Check if the LoadBalancer or Service is being deleted
+				if lb.DeletionTimestamp != nil || service.DeletionTimestamp != nil {
+					// During deletion, the backend service might already be gone
+					r.Log.Info("Cilium backend service not found during deletion, skipping",
+						"service", service.Name,
+						"namespace", service.Namespace)
+					return nil, nil
+				}
+				
+				// Also check if the service no longer has LoadBalancer type (being deleted/modified)
+				if service.Spec.Type != corev1.ServiceTypeLoadBalancer {
+					r.Log.Info("Service is no longer LoadBalancer type, skipping",
+						"service", service.Name,
+						"namespace", service.Namespace,
+						"type", service.Spec.Type)
+					return nil, nil
+				}
+				
 				// For ILB, this is a critical error - we must use Cilium's backend service
 				return nil, fmt.Errorf("failed to find Cilium backend service for ILB: %w", findErr)
 			}
@@ -315,6 +343,24 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 
 				updateErr := r.GCPClient.UpdateBackendServiceBackends(ctx, ciliumBS.Name, lb.Spec.Region, instanceGroups, lb.Spec.Zone)
 				if updateErr != nil {
+					// Check if this is a "not found" error
+					if strings.Contains(updateErr.Error(), "was not found") {
+						if lb.DeletionTimestamp != nil || service.DeletionTimestamp != nil {
+							r.Log.Info("Cilium backend service was deleted during update (deletion in progress), skipping",
+								"backendService", ciliumBS.Name,
+								"service", service.Name,
+								"namespace", service.Namespace)
+							return nil, nil
+						}
+						// Even if not marked for deletion, the backend service might have been deleted by Cilium
+						r.Log.Info("Cilium backend service was deleted during update, will retry",
+							"backendService", ciliumBS.Name,
+							"service", service.Name,
+							"namespace", service.Namespace,
+							"error", updateErr)
+						// Return error to retry later
+						return nil, fmt.Errorf("Cilium backend service no longer exists: %w", updateErr)
+					}
 					return nil, fmt.Errorf("failed to update Cilium backend service with instance groups: %w", updateErr)
 				}
 			}
