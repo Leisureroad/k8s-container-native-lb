@@ -680,22 +680,59 @@ func (c *Client) DeleteLoadBalancer(ctx context.Context, name string) error {
 		"--quiet",
 	)
 
-	// Delete firewall rules (attempt to delete common port rules)
-	for _, port := range []string{"80", "443", "8080", "8443"} {
-		c.executeGCloudCommand(ctx,
-			"compute", "firewall-rules", "delete", fmt.Sprintf("%s-allow-%s", name, port),
-			"--quiet",
-		)
+	// Delete firewall rules - list all rules matching our pattern
+	fwOutput, _ := c.executeGCloudCommand(ctx,
+		"compute", "firewall-rules", "list",
+		"--filter", fmt.Sprintf("name:%s-allow-*", name),
+		"--format", "value(name)",
+	)
+	if fwOutput != "" {
+		fwRules := strings.Split(strings.TrimSpace(fwOutput), "\n")
+		for _, fwRule := range fwRules {
+			if fwRule != "" {
+				c.executeGCloudCommand(ctx,
+					"compute", "firewall-rules", "delete", fwRule,
+					"--quiet",
+				)
+			}
+		}
 	}
 
 	// Delete instance groups
 	// The instance group name follows the pattern: lbName-ig
 	igName := fmt.Sprintf("%s-ig", name)
-	c.executeGCloudCommand(ctx,
+	// Try to delete from all zones since we might not know the exact zone
+	// First try the configured zone
+	_, err := c.executeGCloudCommand(ctx,
 		"compute", "instance-groups", "unmanaged", "delete", igName,
 		"--zone", c.Zone,
 		"--quiet",
 	)
+	
+	// If failed and the error indicates it wasn't found in the configured zone,
+	// list all instance groups and find the correct zone
+	if err != nil && strings.Contains(err.Error(), "not found") {
+		// List instance groups across all zones to find where it exists
+		output, listErr := c.executeGCloudCommand(ctx,
+			"compute", "instance-groups", "unmanaged", "list",
+			"--filter", fmt.Sprintf("name=%s", igName),
+			"--format", "value(zone)",
+		)
+		if listErr == nil && output != "" {
+			// Extract zone from the output (it's a URL like: .../zones/us-central1-a)
+			zone := strings.TrimSpace(output)
+			if strings.Contains(zone, "/") {
+				parts := strings.Split(zone, "/")
+				zone = parts[len(parts)-1]
+			}
+			// Try deleting from the found zone
+			c.executeGCloudCommand(ctx,
+				"compute", "instance-groups", "unmanaged", "delete", igName,
+				"--zone", zone,
+				"--quiet",
+			)
+		}
+	}
 
 	return nil
 }
