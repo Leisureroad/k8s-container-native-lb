@@ -186,14 +186,13 @@ func (r *LoadBalancerReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		statusMessage = "Internal LoadBalancer is ready"
 	}
 
-	r.updateStatus(ctx, lb, "Ready", lbIP, statusMessage)
+	// Update all status fields before calling updateStatus
 	lb.Status.BackendService = result.BackendService
 	lb.Status.ForwardingRule = result.ForwardingRule
 	lb.Status.InstanceGroups = result.InstanceGroups
-	if err := r.Status().Update(ctx, lb); err != nil {
-		log.Error(err, "Failed to update LoadBalancer status")
-		return ctrl.Result{}, err
-	}
+	
+	// updateStatus will handle the actual status update, including retry logic
+	r.updateStatus(ctx, lb, "Ready", lbIP, statusMessage)
 
 	// Update service with public IP annotation (only for non-Cilium managed services)
 	if !isCiliumManaged {
@@ -564,39 +563,76 @@ func (r *LoadBalancerReconciler) getNodesForPods(ctx context.Context, pods []cor
 }
 
 func (r *LoadBalancerReconciler) updateStatus(ctx context.Context, lb *networkingv1alpha1.LoadBalancer, state, publicIP, message string) {
-	lb.Status.State = state
-	lb.Status.PublicIP = publicIP
-	lb.Status.LastUpdated = metav1.Now()
-
-	// Update conditions
-	condition := metav1.Condition{
-		Type:               "Ready",
-		Status:             metav1.ConditionFalse,
-		LastTransitionTime: metav1.Now(),
-		Reason:             state,
-		Message:            message,
-	}
-
-	if state == "Ready" {
-		condition.Status = metav1.ConditionTrue
-	}
-
-	// Find and update existing condition or append new one
-	found := false
-	for i, c := range lb.Status.Conditions {
-		if c.Type == condition.Type {
-			lb.Status.Conditions[i] = condition
-			found = true
-			break
+	// Retry logic for status update to handle conflicts
+	maxRetries := 3
+	for i := 0; i < maxRetries; i++ {
+		// Get the latest version of the resource
+		latestLB := &networkingv1alpha1.LoadBalancer{}
+		if err := r.Get(ctx, client.ObjectKeyFromObject(lb), latestLB); err != nil {
+			r.Log.Error(err, "Failed to get latest LoadBalancer for status update")
+			return
 		}
-	}
-	if !found {
-		lb.Status.Conditions = append(lb.Status.Conditions, condition)
-	}
 
-	// Attempt to update status, but don't fail the reconciliation
-	if err := r.Status().Update(ctx, lb); err != nil {
-		r.Log.Error(err, "Failed to update LoadBalancer status")
+		// Update status fields
+		latestLB.Status.State = state
+		latestLB.Status.PublicIP = publicIP
+		latestLB.Status.LastUpdated = metav1.Now()
+		
+		// Preserve other status fields that might have been set
+		if lb.Status.BackendService != "" {
+			latestLB.Status.BackendService = lb.Status.BackendService
+		}
+		if lb.Status.ForwardingRule != "" {
+			latestLB.Status.ForwardingRule = lb.Status.ForwardingRule
+		}
+		if len(lb.Status.InstanceGroups) > 0 {
+			latestLB.Status.InstanceGroups = lb.Status.InstanceGroups
+		}
+
+		// Update conditions
+		condition := metav1.Condition{
+			Type:               "Ready",
+			Status:             metav1.ConditionFalse,
+			LastTransitionTime: metav1.Now(),
+			Reason:             state,
+			Message:            message,
+		}
+
+		if state == "Ready" {
+			condition.Status = metav1.ConditionTrue
+		}
+
+		// Find and update existing condition or append new one
+		found := false
+		for j, c := range latestLB.Status.Conditions {
+			if c.Type == condition.Type {
+				latestLB.Status.Conditions[j] = condition
+				found = true
+				break
+			}
+		}
+		if !found {
+			latestLB.Status.Conditions = append(latestLB.Status.Conditions, condition)
+		}
+
+		// Attempt to update status
+		err := r.Status().Update(ctx, latestLB)
+		if err == nil {
+			// Success - update the original object's status to reflect the change
+			lb.Status = latestLB.Status
+			return
+		}
+
+		if errors.IsConflict(err) && i < maxRetries-1 {
+			// Conflict error and we have retries left, try again
+			r.Log.Info("Status update conflict, retrying", "attempt", i+1)
+			time.Sleep(time.Millisecond * 100 * time.Duration(i+1))
+			continue
+		}
+
+		// Other error or no more retries
+		r.Log.Error(err, "Failed to update LoadBalancer status", "attempt", i+1)
+		return
 	}
 }
 
