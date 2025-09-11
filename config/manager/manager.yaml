@@ -75,9 +75,6 @@ spec:
         image: controller:latest
         name: manager
         ports: []
-        env:
-        - name: GCP_PROJECT_ID
-          value: "nimble-unison-325208"
         securityContext:
           readOnlyRootFilesystem: true
           allowPrivilegeEscalation: false

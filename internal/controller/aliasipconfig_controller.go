@@ -94,7 +94,7 @@ func (r *AliasIPConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	// 6. Get the project ID
-	projectID, err := getProjectID()
+	projectID, err := GetProjectID()
 	if err != nil {
 		logger.Error(err, "Failed to get project ID")
 		return ctrl.Result{}, err
@@ -272,8 +272,8 @@ func parseProviderID(providerID string) (zone, instance string, err error) {
 	return zone, instance, nil
 }
 
-// getProjectID retrieves the GCP project ID from metadata service or gcloud config
-func getProjectID() (string, error) {
+// GetProjectID retrieves the GCP project ID from metadata service or gcloud config
+func GetProjectID() (string, error) {
 	// First try to get from GCE metadata service
 	cmd := exec.Command("curl", "-s", "-H", "Metadata-Flavor: Google", 
 		"http://metadata.google.internal/computeMetadata/v1/project/project-id")

@@ -103,8 +103,13 @@ func main() {
 		gcpProjectID = os.Getenv("GCP_PROJECT_ID")
 	}
 	if gcpProjectID == "" {
-		setupLog.Error(nil, "GCP_PROJECT_ID must be set")
-		os.Exit(1)
+		// Try to get project ID from metadata service or gcloud config
+		projectID, err := controller.GetProjectID()
+		if err != nil {
+			setupLog.Error(err, "Failed to get GCP project ID")
+			os.Exit(1)
+		}
+		gcpProjectID = projectID
 	}
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
