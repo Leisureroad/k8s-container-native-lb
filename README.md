@@ -1,121 +1,226 @@
-# k8s-lb-operator
-// TODO(user): Add simple overview of use/purpose
+# Unified GCP Kubernetes Operator
 
-## Description
-// TODO(user): An in-depth paragraph about your project and overview of use
+A unified Kubernetes operator that combines two essential functionalities for GCP-based Kubernetes clusters:
 
-## Getting Started
+1. **Alias IP Management**: Automatically assigns GCE alias IP ranges to nodes based on Cilium-assigned pod CIDRs
+2. **Load Balancer Management**: Creates and manages GCP Network Load Balancers for Kubernetes services
 
-### Prerequisites
-- go version v1.24.0+
-- docker version 17.03+.
-- kubectl version v1.11.3+.
-- Access to a Kubernetes v1.11.3+ cluster.
+## Features
 
-### To Deploy on the cluster
-**Build and push your image to the location specified by `IMG`:**
+### Alias IP Management
+- 🔧 Automatically assigns alias IP ranges to GCE instances based on Kubernetes node pod CIDRs
+- 🔄 Synchronizes with Cilium CNI pod CIDR allocations
+- 🛡️ Prevents duplicate IP assignments by checking actual GCE state
+- 📊 Supports multiple alias IP ranges per node
 
-```sh
-make docker-build docker-push IMG=<some-registry>/k8s-lb-operator:tag
+### Load Balancer Management
+- 🚀 Automatically creates GCP Network Load Balancers for annotated services
+- 🔄 Manages unmanaged instance groups and node membership
+- 🛡️ Configures firewall rules and health checks
+- 📊 Supports both external and internal load balancers
+- ♻️ Full resource lifecycle management (create, update, delete)
+
+## Architecture
+
+```
+┌─────────────────────────────────────────────────────────┐
+│                   Unified Operator                       │
+├─────────────────────────┬───────────────────────────────┤
+│  AliasIPConfig Controller│   LoadBalancer Controller     │
+│                         │                               │
+│  Watches: Nodes         │   Watches: Services          │
+│  Creates: Alias IPs     │   Creates: LoadBalancers    │
+│  on GCE instances       │   Creates: Instance Groups  │
+│                         │   Creates: Firewall Rules   │
+└─────────────────────────┴───────────────────────────────┘
+                                  │
+                                  ▼
+                         GCP Infrastructure
 ```
 
-**NOTE:** This image ought to be published in the personal registry you specified.
-And it is required to have access to pull the image from the working environment.
-Make sure you have the proper permission to the registry if the above commands don’t work.
+## Prerequisites
 
-**Install the CRDs into the cluster:**
+- Kubernetes cluster (v1.19+)
+- Go 1.24+
+- kubectl
+- gcloud CLI configured
+- GCP project with appropriate permissions
+- Cilium CNI (for alias IP functionality)
 
-```sh
+## Installation
+
+### Build and Deploy
+
+```bash
+# Clone the repository
+git clone <repository-url>
+cd k8s-lb-operator
+
+# Build and push image
+make docker-build docker-push IMG=<registry>/unified-operator:latest
+
+# Install CRDs
 make install
+
+# Deploy the operator
+make deploy IMG=<registry>/unified-operator:latest
 ```
 
-**Deploy the Manager to the cluster with the image specified by `IMG`:**
+## Usage
 
-```sh
-make deploy IMG=<some-registry>/k8s-lb-operator:tag
+### Alias IP Configuration
+
+1. Create an AliasIPConfig resource:
+
+```yaml
+apiVersion: network.k8s.io/v1alpha1
+kind: AliasIPConfig
+metadata:
+  name: cluster-wide-config
+spec:
+  ipAliasRangeName: "your-subnet-secondary-range-name"
 ```
 
-> **NOTE**: If you encounter RBAC errors, you may need to grant yourself cluster-admin
-privileges or be logged in as admin.
+The operator will:
+- Watch all nodes in the cluster
+- Detect Cilium-assigned pod CIDRs from `node.Spec.PodCIDR`
+- Assign the CIDR as an alias IP range on the corresponding GCE instance
+- Handle multiple alias IPs and prevent conflicts
 
-**Create instances of your solution**
-You can apply the samples (examples) from the config/sample:
+### Load Balancer Configuration
 
-```sh
-kubectl apply -k config/samples/
+#### Option 1: Service Annotation
+
+Annotate your service to automatically create a load balancer:
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: my-service
+  annotations:
+    loadbalancer.io/expose: "true"
+    loadbalancer.io/region: "us-central1"
+    loadbalancer.io/zone: "us-central1-a"
+spec:
+  type: NodePort
+  selector:
+    app: my-app
+  ports:
+  - port: 80
+    targetPort: 8080
+    nodePort: 30080
 ```
 
->**NOTE**: Ensure that the samples has default values to test it out.
+#### Option 2: LoadBalancer CRD
 
-### To Uninstall
-**Delete the instances (CRs) from the cluster:**
+Create a LoadBalancer resource directly:
 
-```sh
-kubectl delete -k config/samples/
+```yaml
+apiVersion: networking.io/v1alpha1
+kind: LoadBalancer
+metadata:
+  name: my-loadbalancer
+spec:
+  serviceName: my-service
+  serviceNamespace: default
+  region: us-central1
+  zone: us-central1-a
+  loadBalancerType: External  # or Internal
+  ports:
+  - protocol: TCP
+    port: 80
+    targetPort: 8080
+    nodePort: 30080
+  healthCheck:
+    port: 8080
+    intervalSeconds: 10
+    timeoutSeconds: 5
+  firewallRules:
+    sourceRanges:
+    - 0.0.0.0/0
 ```
 
-**Delete the APIs(CRDs) from the cluster:**
+## Configuration
 
-```sh
-make uninstall
+### Operator Flags
+
+- `--gcp-project`: GCP Project ID (can also use GCP_PROJECT_ID env var)
+- `--gcp-region`: Default GCP region (default: us-central1)
+- `--gcp-zone`: Default GCP zone (default: us-central1-a)
+- `--metrics-bind-address`: Metrics endpoint address
+- `--health-probe-bind-address`: Health probe address
+- `--leader-elect`: Enable leader election
+
+### Service Annotations
+
+| Annotation | Description | Default |
+|------------|-------------|---------|
+| `loadbalancer.io/expose` | Create load balancer | false |
+| `loadbalancer.io/region` | GCP region | us-central1 |
+| `loadbalancer.io/zone` | GCP zone | us-central1-a |
+| `loadbalancer.io/source-ranges` | Allowed source IPs | 0.0.0.0/0 |
+
+## Development
+
+### Running Locally
+
+```bash
+# Set GCP credentials
+export GOOGLE_APPLICATION_CREDENTIALS=/path/to/key.json
+export GCP_PROJECT_ID="your-project-id"
+
+# Run the operator
+make run
 ```
 
-**UnDeploy the controller from the cluster:**
+### Running Tests
 
-```sh
-make undeploy
+```bash
+make test
 ```
 
-## Project Distribution
+## Troubleshooting
 
-Following the options to release and provide this solution to the users.
+### Check Operator Logs
 
-### By providing a bundle with all YAML files
-
-1. Build the installer for the image built and published in the registry:
-
-```sh
-make build-installer IMG=<some-registry>/k8s-lb-operator:tag
+```bash
+kubectl logs -n k8s-lb-operator-system deployment/k8s-lb-operator-controller-manager -f
 ```
 
-**NOTE:** The makefile target mentioned above generates an 'install.yaml'
-file in the dist directory. This file contains all the resources built
-with Kustomize, which are necessary to install this project without its
-dependencies.
+### Check Alias IP Assignments
 
-2. Using the installer
+```bash
+# View AliasIPConfig status
+kubectl get aliasipconfig -A
+kubectl describe aliasipconfig cluster-wide-config
 
-Users can just run 'kubectl apply -f <URL for YAML BUNDLE>' to install
-the project, i.e.:
-
-```sh
-kubectl apply -f https://raw.githubusercontent.com/<org>/k8s-lb-operator/<tag or branch>/dist/install.yaml
+# Check GCE instance alias IPs
+gcloud compute instances describe <instance-name> \
+  --zone=<zone> \
+  --format="value(networkInterfaces[0].aliasIpRanges[].ipCidrRange)"
 ```
 
-### By providing a Helm Chart
+### Check Load Balancers
 
-1. Build the chart using the optional helm plugin
+```bash
+# View LoadBalancer resources
+kubectl get loadbalancers -A
+kubectl describe loadbalancer <name>
 
-```sh
-kubebuilder edit --plugins=helm/v1-alpha
+# Check GCP resources
+gcloud compute forwarding-rules list --region=<region>
+gcloud compute backend-services list --region=<region>
+gcloud compute instance-groups list --zones=<zone>
 ```
-
-2. See that a chart was generated under 'dist/chart', and users
-can obtain this solution from there.
-
-**NOTE:** If you change the project, you need to update the Helm Chart
-using the same command above to sync the latest changes. Furthermore,
-if you create webhooks, you need to use the above command with
-the '--force' flag and manually ensure that any custom configuration
-previously added to 'dist/chart/values.yaml' or 'dist/chart/manager/manager.yaml'
-is manually re-applied afterwards.
 
 ## Contributing
-// TODO(user): Add detailed information on how you would like others to contribute to this project
 
-**NOTE:** Run `make help` for more information on all potential `make` targets
-
-More information can be found via the [Kubebuilder Documentation](https://book.kubebuilder.io/introduction.html)
+1. Fork the repository
+2. Create your feature branch (`git checkout -b feature/amazing-feature`)
+3. Commit your changes (`git commit -m 'Add some amazing feature'`)
+4. Push to the branch (`git push origin feature/amazing-feature`)
+5. Open a Pull Request
 
 ## License
 
@@ -132,4 +237,3 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
-

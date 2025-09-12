@@ -2,7 +2,8 @@
 # since it depends on service name and namespace that are out of this kustomize package.
 # It should be run by config/default
 resources:
-- bases/network.network.k8s.io_aliasipconfigs.yaml
+- bases/network.k8s.io_aliasipconfigs.yaml
+- bases/networking.io_loadbalancers.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:

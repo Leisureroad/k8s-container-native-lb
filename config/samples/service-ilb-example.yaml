@@ -1,0 +1,61 @@
+# Example Service with Internal Load Balancer (ILB) configuration
+apiVersion: v1
+kind: Service
+metadata:
+  name: my-internal-service
+  namespace: default
+  annotations:
+    # Enable LoadBalancer CRD creation
+    loadbalancer.io/expose: "true"
+    
+    # GKE ILB annotations - Cilium will recognize these
+    networking.gke.io/load-balancer-type: "Internal"
+    networking.gke.io/internal-load-balancer-subnet: "asia-southeast1-sub-1"
+    
+    # LoadBalancer configuration
+    loadbalancer.io/region: "asia-southeast1"
+    loadbalancer.io/zone: "asia-southeast1-b"
+    
+    # Optional: Source ranges for internal traffic (default to private ranges)
+    loadbalancer.io/source-ranges: "10.0.0.0/8,172.16.0.0/12"
+    
+    # Optional: Tags for firewall rules
+    loadbalancer.io/tags: "internal-service,backend"
+spec:
+  type: LoadBalancer
+  selector:
+    app: my-app
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 8080
+      name: http
+    - protocol: TCP
+      port: 443
+      targetPort: 8443
+      name: https
+---
+# Example deployment to match the service
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: my-app
+  namespace: default
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: my-app
+  template:
+    metadata:
+      labels:
+        app: my-app
+    spec:
+      containers:
+      - name: app
+        image: nginx:latest
+        ports:
+        - containerPort: 8080
+          name: http
+        - containerPort: 8443
+          name: https

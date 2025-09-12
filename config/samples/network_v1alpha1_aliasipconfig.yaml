@@ -1,4 +1,4 @@
-apiVersion: network.network.k8s.io/v1alpha1
+apiVersion: network.k8s.io/v1alpha1
 kind: AliasIPConfig
 metadata:
   # 控制器代码目前只认这个名字的配置

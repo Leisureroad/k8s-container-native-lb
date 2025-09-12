@@ -38,7 +38,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	networkv1alpha1 "asia-southeast1-docker.pkg.dev/flius-vpc-3/flius-k8s-repo/k8s-lb-operator/api/v1alpha1"
+	networkingv1alpha1 "asia-southeast1-docker.pkg.dev/flius-vpc-3/flius-k8s-repo/k8s-lb-operator/api/networking/v1alpha1"
 	"asia-southeast1-docker.pkg.dev/flius-vpc-3/flius-k8s-repo/k8s-lb-operator/internal/controller"
+	"asia-southeast1-docker.pkg.dev/flius-vpc-3/flius-k8s-repo/k8s-lb-operator/pkg/gcp"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -51,6 +53,7 @@ func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 
 	utilruntime.Must(networkv1alpha1.AddToScheme(scheme))
+	utilruntime.Must(networkingv1alpha1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
 
@@ -64,6 +67,9 @@ func main() {
 	var secureMetrics bool
 	var enableHTTP2 bool
 	var tlsOpts []func(*tls.Config)
+	var gcpProjectID string
+	var gcpRegion string
+	var gcpZone string
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
@@ -81,6 +87,9 @@ func main() {
 	flag.StringVar(&metricsCertKey, "metrics-cert-key", "tls.key", "The name of the metrics server key file.")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
+	flag.StringVar(&gcpProjectID, "gcp-project", "", "GCP Project ID")
+	flag.StringVar(&gcpRegion, "gcp-region", "us-central1", "GCP Region")
+	flag.StringVar(&gcpZone, "gcp-zone", "us-central1-a", "GCP Zone")
 	opts := zap.Options{
 		Development: true,
 	}
@@ -88,6 +97,20 @@ func main() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+
+	// Get GCP configuration from environment variables if not provided via flags
+	if gcpProjectID == "" {
+		gcpProjectID = os.Getenv("GCP_PROJECT_ID")
+	}
+	if gcpProjectID == "" {
+		// Try to get project ID from metadata service or gcloud config
+		projectID, err := controller.GetProjectID()
+		if err != nil {
+			setupLog.Error(err, "Failed to get GCP project ID")
+			os.Exit(1)
+		}
+		gcpProjectID = projectID
+	}
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
 	// due to its vulnerabilities. More specifically, disabling http/2 will
@@ -202,11 +225,41 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Initialize GCP client
+	setupLog.Info("Initializing GCP client", "projectID", gcpProjectID, "region", gcpRegion, "zone", gcpZone)
+	gcpClient := gcp.NewClient(gcpProjectID, gcpRegion, gcpZone)
+
+	// Setup AliasIPConfig controller
+	setupLog.Info("Setting up AliasIPConfig controller")
 	if err := (&controller.AliasIPConfigReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "AliasIPConfig")
+		os.Exit(1)
+	}
+	setupLog.Info("AliasIPConfig controller setup completed")
+
+	// Setup LoadBalancer controller
+	setupLog.Info("Setting up LoadBalancer controller")
+	if err := (&controller.LoadBalancerReconciler{
+		Client:    mgr.GetClient(),
+		Log:       ctrl.Log.WithName("controllers").WithName("LoadBalancer"),
+		Scheme:    mgr.GetScheme(),
+		GCPClient: gcpClient,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "LoadBalancer")
+		os.Exit(1)
+	}
+
+	// Setup Service watcher
+	setupLog.Info("Setting up ServiceWatcher controller")
+	if err := (&controller.ServiceWatcher{
+		Client: mgr.GetClient(),
+		Log:    ctrl.Log.WithName("controllers").WithName("ServiceWatcher"),
+		Scheme: mgr.GetScheme(),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "ServiceWatcher")
 		os.Exit(1)
 	}
 	// +kubebuilder:scaffold:builder

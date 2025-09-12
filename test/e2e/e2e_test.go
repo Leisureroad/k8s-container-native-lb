@@ -37,7 +37,7 @@ const namespace = "k8s-lb-operator-system"
 const serviceAccountName = "k8s-lb-operator-controller-manager"
 
 // metricsServiceName is the name of the metrics service of the project
-const metricsServiceName = "k8s-lb-operator-controller-manager-metrics-service"
+const metricsServiceName = "k8s-lb-operator-controller-manager"
 
 // metricsRoleBindingName is the name of the RBAC that will be created to allow get the metrics data
 const metricsRoleBindingName = "k8s-lb-operator-metrics-binding"

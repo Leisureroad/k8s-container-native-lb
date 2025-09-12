@@ -1,0 +1,770 @@
+/*
+Copyright 2024.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package gcp
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os/exec"
+	"strings"
+	"time"
+)
+
+// Client represents a GCP client for managing load balancer resources
+type Client struct {
+	ProjectID string
+	Region    string
+	Zone      string
+}
+
+// LoadBalancerResult contains the result of load balancer creation/update
+type LoadBalancerResult struct {
+	PublicIP       string
+	BackendService string
+	ForwardingRule string
+	InstanceGroups []string
+}
+
+// NewClient creates a new GCP client
+func NewClient(projectID, region, zone string) *Client {
+	return &Client{
+		ProjectID: projectID,
+		Region:    region,
+		Zone:      zone,
+	}
+}
+
+// executeGCloudCommand executes a gcloud command and returns the output
+func (c *Client) executeGCloudCommand(ctx context.Context, args ...string) (string, error) {
+	// Add project flag
+	args = append([]string{"--project", c.ProjectID}, args...)
+
+	// Create command with context
+	cmd := exec.CommandContext(ctx, "gcloud", args...)
+
+	// Execute command
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("gcloud command failed: %w, output: %s", err, string(output))
+	}
+
+	return string(output), nil
+}
+
+// executeGCloudCommandWithRetry executes a gcloud command with retry logic
+func (c *Client) executeGCloudCommandWithRetry(ctx context.Context, maxRetries int, args ...string) (string, error) {
+	var lastErr error
+	for i := 0; i < maxRetries; i++ {
+		output, err := c.executeGCloudCommand(ctx, args...)
+		if err == nil {
+			return output, nil
+		}
+		lastErr = err
+
+		// Check if context is cancelled
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		default:
+		}
+
+		// Wait before retry with exponential backoff
+		waitTime := time.Duration(1<<uint(i)) * time.Second
+		if waitTime > 30*time.Second {
+			waitTime = 30 * time.Second
+		}
+		time.Sleep(waitTime)
+	}
+	return "", fmt.Errorf("failed after %d retries: %w", maxRetries, lastErr)
+}
+
+// CreateOrUpdateHealthCheck creates or updates a health check
+func (c *Client) CreateOrUpdateHealthCheck(ctx context.Context, config HealthCheckConfig) (*HealthCheck, error) {
+	// Check if health check exists
+	output, err := c.executeGCloudCommand(ctx,
+		"compute", "health-checks", "describe", config.Name,
+		"--region", config.Region,
+		"--format", "json",
+	)
+
+	exists := err == nil
+
+	// Prepare command arguments
+	args := []string{
+		"compute", "health-checks",
+	}
+
+	if !exists {
+		args = append(args, "create", "tcp")
+	} else {
+		args = append(args, "update", "tcp")
+	}
+
+	args = append(args,
+		config.Name,
+		"--port", fmt.Sprintf("%d", config.Port),
+		"--region", config.Region,
+		"--check-interval", fmt.Sprintf("%ds", config.Interval),
+		"--timeout", fmt.Sprintf("%ds", config.Timeout),
+	)
+
+	// Execute create or update command
+	_, err = c.executeGCloudCommandWithRetry(ctx, 3, args...)
+	if err != nil {
+		return nil, err
+	}
+
+	// Get health check details
+	output, err = c.executeGCloudCommand(ctx,
+		"compute", "health-checks", "describe", config.Name,
+		"--region", config.Region,
+		"--format", "json",
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	var healthCheck HealthCheck
+	if err := json.Unmarshal([]byte(output), &healthCheck); err != nil {
+		return nil, fmt.Errorf("failed to parse health check response: %w", err)
+	}
+
+	return &healthCheck, nil
+}
+
+// CreateOrUpdateInstanceGroup creates or updates an unmanaged instance group
+func (c *Client) CreateOrUpdateInstanceGroup(ctx context.Context, config InstanceGroupConfig) (*InstanceGroup, error) {
+	// Check if instance group exists
+	_, err := c.executeGCloudCommand(ctx,
+		"compute", "instance-groups", "unmanaged", "describe", config.Name,
+		"--zone", config.Zone,
+	)
+
+	if err != nil && strings.Contains(err.Error(), "not found") {
+		// Create instance group
+		_, err = c.executeGCloudCommandWithRetry(ctx, 3,
+			"compute", "instance-groups", "unmanaged", "create", config.Name,
+			"--zone", config.Zone,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create instance group: %w", err)
+		}
+	}
+
+	// Add instances to group
+	for _, instance := range config.Instances {
+		_, err = c.executeGCloudCommand(ctx,
+			"compute", "instance-groups", "unmanaged", "add-instances", config.Name,
+			"--instances", instance,
+			"--zone", config.Zone,
+		)
+		// Ignore error if instance is already a member
+		if err != nil && !strings.Contains(err.Error(), "already a member") {
+			return nil, fmt.Errorf("failed to add instance %s to group: %w", instance, err)
+		}
+	}
+
+	return &InstanceGroup{
+		Name:      config.Name,
+		Zone:      config.Zone,
+		SelfLink:  fmt.Sprintf("projects/%s/zones/%s/instanceGroups/%s", c.ProjectID, config.Zone, config.Name),
+		Instances: config.Instances,
+	}, nil
+}
+
+// CreateOrUpdateBackendService creates or updates a backend service
+func (c *Client) CreateOrUpdateBackendService(ctx context.Context, config BackendServiceConfig) (*BackendService, error) {
+	// Check if backend service exists
+	existingOutput, err := c.executeGCloudCommand(ctx,
+		"compute", "backend-services", "describe", config.Name,
+		"--region", config.Region,
+		"--format", "json",
+	)
+
+	backendServiceExists := err == nil
+
+	if !backendServiceExists {
+		// Create backend service
+		_, err = c.executeGCloudCommandWithRetry(ctx, 3,
+			"compute", "backend-services", "create", config.Name,
+			"--protocol", config.Protocol,
+			"--health-checks", config.HealthCheck,
+			"--region", config.Region,
+			"--load-balancing-scheme", config.LoadBalancingScheme,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create backend service: %w", err)
+		}
+	} else {
+		// Parse existing backend service to get current backends
+		var existingBS BackendService
+		if err := json.Unmarshal([]byte(existingOutput), &existingBS); err == nil {
+			// Remove backends that are no longer needed
+			existingBackendsMap := make(map[string]bool)
+			for _, backend := range existingBS.Backends {
+				// Extract instance group name from backend.Group URL
+				parts := strings.Split(backend.Group, "/")
+				if len(parts) > 0 {
+					igName := parts[len(parts)-1]
+					existingBackendsMap[igName] = true
+
+					// If this backend is not in the new config, remove it
+					found := false
+					for _, newIG := range config.InstanceGroups {
+						if newIG == igName {
+							found = true
+							break
+						}
+					}
+					if !found {
+						c.executeGCloudCommand(ctx,
+							"compute", "backend-services", "remove-backend", config.Name,
+							"--instance-group", igName,
+							"--instance-group-zone", config.Zone,
+							"--region", config.Region,
+						)
+					}
+				}
+			}
+
+			// Update backend service health check
+			_, err = c.executeGCloudCommand(ctx,
+				"compute", "backend-services", "update", config.Name,
+				"--health-checks", config.HealthCheck,
+				"--region", config.Region,
+			)
+			if err != nil {
+				return nil, fmt.Errorf("failed to update backend service: %w", err)
+			}
+
+			// Add only new instance groups that don't exist yet
+			for _, ig := range config.InstanceGroups {
+				if !existingBackendsMap[ig] {
+					_, err = c.executeGCloudCommand(ctx,
+						"compute", "backend-services", "add-backend", config.Name,
+						"--instance-group", ig,
+						"--instance-group-zone", config.Zone,
+						"--region", config.Region,
+					)
+					if err != nil && !strings.Contains(err.Error(), "already exists") && !strings.Contains(err.Error(), "Duplicate instance groups") {
+						return nil, fmt.Errorf("failed to add instance group %s as backend: %w", ig, err)
+					}
+				}
+			}
+		} else {
+			// If we can't parse existing backend service, fall back to adding all
+			// but ignore duplicate errors
+			for _, ig := range config.InstanceGroups {
+				_, err = c.executeGCloudCommand(ctx,
+					"compute", "backend-services", "add-backend", config.Name,
+					"--instance-group", ig,
+					"--instance-group-zone", config.Zone,
+					"--region", config.Region,
+				)
+				if err != nil && !strings.Contains(err.Error(), "already exists") && !strings.Contains(err.Error(), "Duplicate instance groups") {
+					return nil, fmt.Errorf("failed to add instance group %s as backend: %w", ig, err)
+				}
+			}
+		}
+	}
+
+	// If backend service was just created, add all instance groups
+	if !backendServiceExists {
+		for _, ig := range config.InstanceGroups {
+			_, err = c.executeGCloudCommand(ctx,
+				"compute", "backend-services", "add-backend", config.Name,
+				"--instance-group", ig,
+				"--instance-group-zone", config.Zone,
+				"--region", config.Region,
+			)
+			if err != nil && !strings.Contains(err.Error(), "already exists") {
+				return nil, fmt.Errorf("failed to add instance group %s as backend: %w", ig, err)
+			}
+		}
+	}
+
+	// Get backend service details
+	output, err := c.executeGCloudCommand(ctx,
+		"compute", "backend-services", "describe", config.Name,
+		"--region", config.Region,
+		"--format", "json",
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	var backendService BackendService
+	if err := json.Unmarshal([]byte(output), &backendService); err != nil {
+		return nil, fmt.Errorf("failed to parse backend service response: %w", err)
+	}
+
+	return &backendService, nil
+}
+
+// CreateOrUpdateForwardingRule creates or updates a forwarding rule
+func (c *Client) CreateOrUpdateForwardingRule(ctx context.Context, config ForwardingRuleConfig) (*ForwardingRule, error) {
+	// Check if forwarding rule exists
+	_, err := c.executeGCloudCommand(ctx,
+		"compute", "forwarding-rules", "describe", config.Name,
+		"--region", config.Region,
+	)
+
+	if err != nil && strings.Contains(err.Error(), "not found") {
+		// Create forwarding rule
+		args := []string{
+			"compute", "forwarding-rules", "create", config.Name,
+			"--backend-service", config.BackendService,
+			"--ports", strings.Join(config.Ports, ","),
+			"--region", config.Region,
+			"--load-balancing-scheme", config.LoadBalancingScheme,
+		}
+
+		// For External Load Balancer, add network tier
+		if config.LoadBalancingScheme == "EXTERNAL" {
+			args = append(args, "--network-tier", "PREMIUM")
+		}
+
+		// For Internal Load Balancer, add network and subnetwork if specified
+		if config.LoadBalancingScheme == "INTERNAL" {
+			if config.Network != "" {
+				args = append(args, "--network", config.Network)
+			}
+			if config.Subnetwork != "" {
+				args = append(args, "--subnet", config.Subnetwork)
+			}
+		}
+
+		_, err = c.executeGCloudCommandWithRetry(ctx, 3, args...)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create forwarding rule: %w", err)
+		}
+	}
+
+	// Get forwarding rule details (includes public IP)
+	output, err := c.executeGCloudCommand(ctx,
+		"compute", "forwarding-rules", "describe", config.Name,
+		"--region", config.Region,
+		"--format", "json",
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	var forwardingRule ForwardingRule
+	if err := json.Unmarshal([]byte(output), &forwardingRule); err != nil {
+		return nil, fmt.Errorf("failed to parse forwarding rule response: %w", err)
+	}
+
+	return &forwardingRule, nil
+}
+
+// CreateOrUpdateFirewallRule creates or updates a firewall rule
+func (c *Client) CreateOrUpdateFirewallRule(ctx context.Context, config FirewallRuleConfig) (*FirewallRule, error) {
+	// Check if firewall rule exists
+	_, err := c.executeGCloudCommand(ctx,
+		"compute", "firewall-rules", "describe", config.Name,
+	)
+
+	sourceRanges := config.SourceRanges
+	if len(sourceRanges) == 0 {
+		sourceRanges = []string{"0.0.0.0/0"}
+	}
+
+	if err != nil && strings.Contains(err.Error(), "not found") {
+		// Create firewall rule
+		args := []string{
+			"compute", "firewall-rules", "create", config.Name,
+			"--allow", fmt.Sprintf("%s:%s", strings.ToLower(config.Protocol), strings.Join(config.Ports, ",")),
+			"--source-ranges", strings.Join(sourceRanges, ","),
+			"--direction", "INGRESS",
+			"--priority", "1000",
+		}
+
+		// Add network parameter if specified
+		if config.Network != "" {
+			args = append(args, "--network", config.Network)
+		}
+
+		if len(config.Tags) > 0 {
+			args = append(args, "--target-tags", strings.Join(config.Tags, ","))
+		}
+
+		_, err = c.executeGCloudCommandWithRetry(ctx, 3, args...)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create firewall rule: %w", err)
+		}
+	} else if err == nil {
+		// Update firewall rule
+		args := []string{
+			"compute", "firewall-rules", "update", config.Name,
+			"--allow", fmt.Sprintf("%s:%s", strings.ToLower(config.Protocol), strings.Join(config.Ports, ",")),
+			"--source-ranges", strings.Join(sourceRanges, ","),
+		}
+
+		if len(config.Tags) > 0 {
+			args = append(args, "--target-tags", strings.Join(config.Tags, ","))
+		}
+
+		_, err = c.executeGCloudCommand(ctx, args...)
+		if err != nil {
+			return nil, fmt.Errorf("failed to update firewall rule: %w", err)
+		}
+	}
+
+	return &FirewallRule{
+		Name: config.Name,
+	}, nil
+}
+
+// GetBackendServiceByName gets a backend service by its name
+func (c *Client) GetBackendServiceByName(ctx context.Context, name string, region string) (*BackendService, error) {
+	output, err := c.executeGCloudCommand(ctx,
+		"compute", "backend-services", "describe", name,
+		"--region", region,
+		"--format", "json",
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	var backendService BackendService
+	if err := json.Unmarshal([]byte(output), &backendService); err != nil {
+		return nil, fmt.Errorf("failed to parse backend service response: %w", err)
+	}
+
+	return &backendService, nil
+}
+
+// ListBackendServices lists all backend services in a region
+func (c *Client) ListBackendServices(ctx context.Context, region string) ([]*BackendService, error) {
+	output, err := c.executeGCloudCommand(ctx,
+		"compute", "backend-services", "list",
+		"--regions", region,
+		"--format", "json",
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	// Handle empty output or non-JSON responses
+	output = strings.TrimSpace(output)
+	if output == "" || output == "[]" {
+		return []*BackendService{}, nil
+	}
+	
+	// Check if the output starts with a warning or error message
+	if !strings.HasPrefix(output, "[") && !strings.HasPrefix(output, "{") {
+		// If output contains warning messages, try to extract JSON part
+		lines := strings.Split(output, "\n")
+		for i, line := range lines {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "[") || strings.HasPrefix(line, "{") {
+				// Found the start of JSON, use the rest
+				output = strings.Join(lines[i:], "\n")
+				break
+			}
+		}
+		
+		// If still no JSON found, return empty list
+		if !strings.HasPrefix(output, "[") && !strings.HasPrefix(output, "{") {
+			// During deletion, it's normal to have no backend services
+			return []*BackendService{}, nil
+		}
+	}
+
+	var backendServices []*BackendService
+	if err := json.Unmarshal([]byte(output), &backendServices); err != nil {
+		return nil, fmt.Errorf("failed to parse backend services response: %w", err)
+	}
+
+	return backendServices, nil
+}
+
+// FindCiliumBackendService finds the backend service created by Cilium for a given service
+func (c *Client) FindCiliumBackendService(ctx context.Context, serviceName string, namespace string, region string) (*BackendService, error) {
+	// List all backend services in the region
+	backendServices, err := c.ListBackendServices(ctx, region)
+	if err != nil {
+		return nil, err
+	}
+	
+	// If no backend services exist, return not found error
+	if len(backendServices) == 0 {
+		return nil, fmt.Errorf("no backend services found in region %s", region)
+	}
+
+	// Cilium creates backend services with hash-based names (e.g., "ae715a8851d6840229ec78cca2974394")
+	// These backend services typically don't have any backends initially
+	// We need to identify them by looking for Internal Load Balancers without our naming pattern
+
+	for _, bs := range backendServices {
+		lowerName := strings.ToLower(bs.Name)
+
+		// Check if the name contains namespace and service name (older Cilium patterns)
+		if strings.Contains(lowerName, strings.ToLower(namespace)) &&
+			strings.Contains(lowerName, strings.ToLower(serviceName)) {
+			return bs, nil
+		}
+
+		// For ILB, look for backend services that:
+		// 1. Have INTERNAL load balancing scheme
+		// 2. Don't match our operator's naming pattern
+		// 3. May have empty backends (Cilium initially creates them without backends)
+		if bs.LoadBalancingScheme == "INTERNAL" {
+			// Exclude our own backend services (pattern: namespace-lb-servicename-backend)
+			ourBackendPattern := fmt.Sprintf("%s-lb-%s", namespace, serviceName)
+			if !strings.Contains(lowerName, ourBackendPattern) {
+				// This is likely a Cilium backend service
+				// Additional validation: check if it has no backends (typical for Cilium)
+				if len(bs.Backends) == 0 {
+					// High confidence this is a Cilium backend service
+					return bs, nil
+				}
+				// Even with backends, it could still be Cilium's if it doesn't match our pattern
+				return bs, nil
+			}
+		}
+	}
+
+	return nil, fmt.Errorf("no Cilium backend service found for %s/%s", namespace, serviceName)
+}
+
+// ListForwardingRules lists all forwarding rules in a region
+func (c *Client) ListForwardingRules(ctx context.Context, region string) ([]*ForwardingRule, error) {
+	output, err := c.executeGCloudCommand(ctx,
+		"compute", "forwarding-rules", "list",
+		"--regions", region,
+		"--format", "json",
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	// Handle empty output or non-JSON responses
+	output = strings.TrimSpace(output)
+	if output == "" || output == "[]" {
+		return []*ForwardingRule{}, nil
+	}
+	
+	// Check if the output starts with a warning or error message
+	if !strings.HasPrefix(output, "[") && !strings.HasPrefix(output, "{") {
+		// If output contains warning messages, try to extract JSON part
+		lines := strings.Split(output, "\n")
+		for i, line := range lines {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "[") || strings.HasPrefix(line, "{") {
+				// Found the start of JSON, use the rest
+				output = strings.Join(lines[i:], "\n")
+				break
+			}
+		}
+		
+		// If still no JSON found, return empty list
+		if !strings.HasPrefix(output, "[") && !strings.HasPrefix(output, "{") {
+			// During deletion, it's normal to have no forwarding rules
+			return []*ForwardingRule{}, nil
+		}
+	}
+
+	var forwardingRules []*ForwardingRule
+	if err := json.Unmarshal([]byte(output), &forwardingRules); err != nil {
+		return nil, fmt.Errorf("failed to parse forwarding rules response: %w", err)
+	}
+
+	return forwardingRules, nil
+}
+
+// FindCiliumForwardingRule finds the forwarding rule created by Cilium for a given service
+func (c *Client) FindCiliumForwardingRule(ctx context.Context, serviceName string, namespace string, region string) (*ForwardingRule, error) {
+	// List all forwarding rules in the region
+	forwardingRules, err := c.ListForwardingRules(ctx, region)
+	if err != nil {
+		return nil, err
+	}
+
+	// Similar to backend services, Cilium may create forwarding rules with hash-based names
+	for _, fr := range forwardingRules {
+		lowerName := strings.ToLower(fr.Name)
+
+		// Check if the forwarding rule name contains the service name and namespace
+		if strings.Contains(lowerName, strings.ToLower(namespace)) &&
+			strings.Contains(lowerName, strings.ToLower(serviceName)) {
+			return fr, nil
+		}
+
+		// For ILB, look for forwarding rules that don't match our pattern
+		if fr.LoadBalancingScheme == "INTERNAL" {
+			ourFRPattern := fmt.Sprintf("%s-lb-%s", namespace, serviceName)
+			if !strings.Contains(lowerName, ourFRPattern) {
+				// This is likely a Cilium forwarding rule
+				return fr, nil
+			}
+		}
+	}
+
+	return nil, fmt.Errorf("no Cilium forwarding rule found for %s/%s", namespace, serviceName)
+}
+
+// UpdateBackendServiceBackends updates the backends of an existing backend service
+func (c *Client) UpdateBackendServiceBackends(ctx context.Context, backendServiceName string, region string, instanceGroups []string, zone string) error {
+	// First, get the current backend service to see existing backends
+	existingBS, err := c.GetBackendServiceByName(ctx, backendServiceName, region)
+	if err != nil {
+		return fmt.Errorf("failed to get existing backend service: %w", err)
+	}
+
+	// Create a map of existing backends for easy lookup
+	existingBackendsMap := make(map[string]bool)
+	for _, backend := range existingBS.Backends {
+		// Extract instance group name from backend.Group URL
+		parts := strings.Split(backend.Group, "/")
+		if len(parts) > 0 {
+			igName := parts[len(parts)-1]
+			existingBackendsMap[igName] = true
+		}
+	}
+
+	// Add only new instance groups that don't exist yet
+	for _, ig := range instanceGroups {
+		if !existingBackendsMap[ig] {
+			_, err = c.executeGCloudCommand(ctx,
+				"compute", "backend-services", "add-backend", backendServiceName,
+				"--instance-group", ig,
+				"--instance-group-zone", zone,
+				"--region", region,
+			)
+			if err != nil && !strings.Contains(err.Error(), "already exists") && !strings.Contains(err.Error(), "Duplicate instance groups") {
+				return fmt.Errorf("failed to add instance group %s as backend: %w", ig, err)
+			}
+		}
+	}
+
+	return nil
+}
+
+// DeleteLoadBalancer deletes all GCP resources for a load balancer
+func (c *Client) DeleteLoadBalancer(ctx context.Context, name string) error {
+	// Delete forwarding rule
+	c.executeGCloudCommand(ctx,
+		"compute", "forwarding-rules", "delete", fmt.Sprintf("%s-forwarding-rule", name),
+		"--region", c.Region,
+		"--quiet",
+	)
+
+	// Delete backend service
+	c.executeGCloudCommand(ctx,
+		"compute", "backend-services", "delete", fmt.Sprintf("%s-backend", name),
+		"--region", c.Region,
+		"--quiet",
+	)
+
+	// Delete health check
+	c.executeGCloudCommand(ctx,
+		"compute", "health-checks", "delete", fmt.Sprintf("%s-health-check", name),
+		"--region", c.Region,
+		"--quiet",
+	)
+
+	// Delete firewall rules - list all rules matching our pattern
+	fwOutput, _ := c.executeGCloudCommand(ctx,
+		"compute", "firewall-rules", "list",
+		"--filter", fmt.Sprintf("name:%s-allow-*", name),
+		"--format", "value(name)",
+	)
+	if fwOutput != "" {
+		fwRules := strings.Split(strings.TrimSpace(fwOutput), "\n")
+		for _, fwRule := range fwRules {
+			if fwRule != "" {
+				c.executeGCloudCommand(ctx,
+					"compute", "firewall-rules", "delete", fwRule,
+					"--quiet",
+				)
+			}
+		}
+	}
+
+	// Delete instance groups
+	// The instance group name follows the pattern: lbName-ig
+	igName := fmt.Sprintf("%s-ig", name)
+	// Try to delete from all zones since we might not know the exact zone
+	// First try the configured zone
+	_, err := c.executeGCloudCommand(ctx,
+		"compute", "instance-groups", "unmanaged", "delete", igName,
+		"--zone", c.Zone,
+		"--quiet",
+	)
+	
+	// If failed and the error indicates it wasn't found in the configured zone,
+	// list all instance groups and find the correct zone
+	if err != nil && strings.Contains(err.Error(), "not found") {
+		// List instance groups across all zones to find where it exists
+		output, listErr := c.executeGCloudCommand(ctx,
+			"compute", "instance-groups", "unmanaged", "list",
+			"--filter", fmt.Sprintf("name=%s", igName),
+			"--format", "value(zone)",
+		)
+		if listErr == nil && output != "" {
+			// Extract zone from the output (it's a URL like: .../zones/us-central1-a)
+			zone := strings.TrimSpace(output)
+			if strings.Contains(zone, "/") {
+				parts := strings.Split(zone, "/")
+				zone = parts[len(parts)-1]
+			}
+			// Try deleting from the found zone
+			c.executeGCloudCommand(ctx,
+				"compute", "instance-groups", "unmanaged", "delete", igName,
+				"--zone", zone,
+				"--quiet",
+			)
+		}
+	}
+
+	return nil
+}
+
+// GetNodeNetwork gets the VPC network that a node (instance) belongs to
+func (c *Client) GetNodeNetwork(ctx context.Context, nodeName string, zone string) (string, error) {
+	// Get instance details to find its network interface
+	output, err := c.executeGCloudCommand(ctx,
+		"compute", "instances", "describe", nodeName,
+		"--zone", zone,
+		"--format", "value(networkInterfaces[0].network)",
+	)
+	if err != nil {
+		return "", fmt.Errorf("failed to get network for node %s: %w", nodeName, err)
+	}
+
+	// The output is a full network URL like:
+	// https://www.googleapis.com/compute/v1/projects/PROJECT_ID/global/networks/NETWORK_NAME
+	// We need to extract just the network name
+	networkURL := strings.TrimSpace(output)
+	if networkURL == "" {
+		return "", fmt.Errorf("no network found for node %s", nodeName)
+	}
+
+	// Extract network name from URL
+	parts := strings.Split(networkURL, "/")
+	if len(parts) > 0 {
+		networkName := parts[len(parts)-1]
+		if networkName != "" {
+			return networkName, nil
+		}
+	}
+
+	return "", fmt.Errorf("failed to parse network name from URL: %s", networkURL)
+}

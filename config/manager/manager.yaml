@@ -72,6 +72,7 @@ spec:
         args:
           - --leader-elect
           - --health-probe-bind-address=:8081
+          - --zap-log-level=info
         image: controller:latest
         name: manager
         ports: []
@@ -98,10 +99,10 @@ spec:
         resources:
           limits:
             cpu: 500m
-            memory: 128Mi
+            memory: 512Mi
           requests:
             cpu: 10m
-            memory: 64Mi
+            memory: 256Mi
         volumeMounts:
         - name: gcloud-config
           mountPath: /home/nonroot

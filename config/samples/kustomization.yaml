@@ -1,4 +1,7 @@
 ## Append samples of your project ##
 resources:
 - network_v1alpha1_aliasipconfig.yaml
+- loadbalancer-example.yaml
+- service-example.yaml
+- service-ilb-example.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples
