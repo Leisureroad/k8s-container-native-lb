@@ -138,7 +138,7 @@ func (r *AliasIPConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 	// If everything is correct, just update status and return
 	if hasCorrectAliasIP && len(incorrectAliasIPs) == 0 {
-		logger.Info("GCE instance has the correct alias IP configuration", 
+		logger.V(1).Info("GCE instance has the correct alias IP configuration", 
 			"node", node.Name, 
 			"instance", instanceName, 
 			"podCIDR", node.Spec.PodCIDR,
