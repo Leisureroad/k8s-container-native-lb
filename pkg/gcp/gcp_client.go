@@ -791,7 +791,7 @@ func (c *Client) UpdateBackendServiceBackends(ctx context.Context, backendServic
 
 // GetInstanceGroup gets an instance group by name and zone
 func (c *Client) GetInstanceGroup(ctx context.Context, name string, zone string) (*InstanceGroup, error) {
-	output, err := c.executeGCloudCommand(ctx,
+	output, err := c.Utils.RunGcloudCommand(ctx,
 		"compute", "instance-groups", "unmanaged", "describe", name,
 		"--zone", zone,
 		"--format", "json",
@@ -810,7 +810,7 @@ func (c *Client) GetInstanceGroup(ctx context.Context, name string, zone string)
 
 // GetInstanceGroupMembers lists all instances in an instance group
 func (c *Client) GetInstanceGroupMembers(ctx context.Context, name string, zone string) ([]string, error) {
-	output, err := c.executeGCloudCommand(ctx,
+	output, err := c.Utils.RunGcloudCommand(ctx,
 		"compute", "instance-groups", "unmanaged", "list-instances", name,
 		"--zone", zone,
 		"--format", "value(instance)",
@@ -841,7 +841,7 @@ func (c *Client) GetInstanceGroupMembers(ctx context.Context, name string, zone 
 
 // AddInstanceToGroup adds an instance to an instance group
 func (c *Client) AddInstanceToGroup(ctx context.Context, groupName string, zone string, instanceName string) error {
-	_, err := c.executeGCloudCommand(ctx,
+	_, err := c.Utils.RunGcloudCommand(ctx,
 		"compute", "instance-groups", "unmanaged", "add-instances", groupName,
 		"--instances", instanceName,
 		"--zone", zone,
