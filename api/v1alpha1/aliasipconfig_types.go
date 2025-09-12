@@ -30,9 +30,17 @@ type AliasIPConfigSpec struct {
 
 // AliasIPConfigStatus defines the observed state of AliasIPConfig
 type AliasIPConfigStatus struct {
-	// AssignedCIDRs maps node names to the CIDR range assigned to them.
+	// NodeStatus maps node names to their status, including assigned CIDR and ProviderID.
 	// +optional
-	AssignedCIDRs map[string]string `json:"assignedCIDRs,omitempty"`
+	NodeStatus map[string]NodeStatus `json:"nodeStatus,omitempty"`
+}
+
+// NodeStatus holds the status information for a single node.
+type NodeStatus struct {
+	// AssignedCIDR is the CIDR range assigned to the node.
+	AssignedCIDR string `json:"assignedCIDR,omitempty"`
+	// ProviderID is the cloud provider's unique identifier for the node.
+	ProviderID string `json:"providerID,omitempty"`
 }
 
 // +kubebuilder:object:root=true
