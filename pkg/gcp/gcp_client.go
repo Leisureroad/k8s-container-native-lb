@@ -20,6 +20,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -30,6 +33,12 @@ type Client struct {
 	ProjectID string
 	Region    string
 	Zone      string
+	Utils     *Utils
+}
+
+// Utils provides common GCP utility functions
+type Utils struct {
+	ProjectID string
 }
 
 // LoadBalancerResult contains the result of load balancer creation/update
@@ -46,57 +55,180 @@ func NewClient(projectID, region, zone string) *Client {
 		ProjectID: projectID,
 		Region:    region,
 		Zone:      zone,
+		Utils:     NewUtils(projectID),
 	}
 }
 
-// executeGCloudCommand executes a gcloud command and returns the output
-func (c *Client) executeGCloudCommand(ctx context.Context, args ...string) (string, error) {
-	// Add project flag
-	args = append([]string{"--project", c.ProjectID}, args...)
+// NewUtils creates a new GCP utils instance
+func NewUtils(projectID string) *Utils {
+	return &Utils{
+		ProjectID: projectID,
+	}
+}
 
+// RunGcloudCommand runs a gcloud command with the given arguments
+func (u *Utils) RunGcloudCommand(ctx context.Context, args ...string) (string, error) {
+	// Add project flag if projectID is set
+	if u.ProjectID != "" {
+		args = append([]string{"--project", u.ProjectID}, args...)
+	}
+	
 	// Create command with context
 	cmd := exec.CommandContext(ctx, "gcloud", args...)
-
+	
 	// Execute command
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("gcloud command failed: %w, output: %s", err, string(output))
 	}
-
-	return string(output), nil
+	
+	return strings.TrimSpace(string(output)), nil
 }
 
-// executeGCloudCommandWithRetry executes a gcloud command with retry logic
-func (c *Client) executeGCloudCommandWithRetry(ctx context.Context, maxRetries int, args ...string) (string, error) {
+// RunGcloudCommandWithRetry executes a gcloud command with retry logic
+func (u *Utils) RunGcloudCommandWithRetry(ctx context.Context, maxRetries int, args ...string) (string, error) {
 	var lastErr error
+	
 	for i := 0; i < maxRetries; i++ {
-		output, err := c.executeGCloudCommand(ctx, args...)
+		output, err := u.RunGcloudCommand(ctx, args...)
 		if err == nil {
 			return output, nil
 		}
+		
 		lastErr = err
-
-		// Check if context is cancelled
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		default:
+		if i < maxRetries-1 {
+			// Wait before retry with exponential backoff
+			waitTime := time.Duration(1<<uint(i)) * time.Second
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(waitTime):
+				// Continue to next retry
+			}
 		}
-
-		// Wait before retry with exponential backoff
-		waitTime := time.Duration(1<<uint(i)) * time.Second
-		if waitTime > 30*time.Second {
-			waitTime = 30 * time.Second
-		}
-		time.Sleep(waitTime)
 	}
-	return "", fmt.Errorf("failed after %d retries: %w", maxRetries, lastErr)
+	
+	return "", fmt.Errorf("command failed after %d retries: %w", maxRetries, lastErr)
+}
+
+// ParseProviderID extracts zone and instance name from a provider ID
+// Example: gce://my-project/us-central1-a/my-instance -> us-central1-a, my-instance
+func ParseProviderID(providerID string) (zone, instance string, err error) {
+	if providerID == "" {
+		return "", "", fmt.Errorf("provider ID is empty")
+	}
+	
+	// Expected format: gce://project/zone/instance
+	parts := strings.Split(providerID, "/")
+	if len(parts) < 5 {
+		return "", "", fmt.Errorf("invalid provider ID format: %s", providerID)
+	}
+	
+	zone = parts[3]
+	instance = parts[4]
+	
+	if zone == "" || instance == "" {
+		return "", "", fmt.Errorf("could not extract zone or instance from provider ID: %s", providerID)
+	}
+	
+	return zone, instance, nil
+}
+
+// GetProjectID retrieves the GCP project ID
+// It first checks the GCP_PROJECT_ID environment variable,
+// then attempts to get it from the GCE metadata server
+func GetProjectID() (string, error) {
+	// Check environment variable first
+	if projectID := os.Getenv("GCP_PROJECT_ID"); projectID != "" {
+		return projectID, nil
+	}
+	
+	// Fall back to metadata server
+	return getProjectIDFromMetadata()
+}
+
+// getProjectIDFromMetadata retrieves the project ID from GCE metadata server
+func getProjectIDFromMetadata() (string, error) {
+	client := &http.Client{
+		Timeout: 5 * time.Second,
+	}
+	
+	req, err := http.NewRequest("GET", "http://metadata.google.internal/computeMetadata/v1/project/project-id", nil)
+	if err != nil {
+		return "", fmt.Errorf("failed to create metadata request: %w", err)
+	}
+	
+	req.Header.Add("Metadata-Flavor", "Google")
+	
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("failed to get project ID from metadata: %w", err)
+	}
+	defer resp.Body.Close()
+	
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("metadata server returned status %d", resp.StatusCode)
+	}
+	
+	projectID, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("failed to read metadata response: %w", err)
+	}
+	
+	return strings.TrimSpace(string(projectID)), nil
+}
+
+// AddAliasIP adds an alias IP range to a GCE instance
+func (u *Utils) AddAliasIP(ctx context.Context, zone, instance, aliasRangeName, cidr string) error {
+	args := []string{
+		"compute", "instances", "add-access-config", instance,
+		"--zone", zone,
+		"--access-config-name", "external-nat",
+		"--aliases", fmt.Sprintf("%s:%s", aliasRangeName, cidr),
+	}
+	
+	_, err := u.RunGcloudCommand(ctx, args...)
+	return err
+}
+
+// RemoveAliasIP removes an alias IP range from a GCE instance
+func (u *Utils) RemoveAliasIP(ctx context.Context, zone, instance, aliasRangeName string) error {
+	args := []string{
+		"compute", "instances", "remove-access-config", instance,
+		"--zone", zone,
+		"--access-config-name", "external-nat",
+		"--aliases", aliasRangeName,
+	}
+	
+	_, err := u.RunGcloudCommand(ctx, args...)
+	return err
+}
+
+// GetInstanceAliasIPs retrieves all alias IP ranges for a GCE instance
+func (u *Utils) GetInstanceAliasIPs(ctx context.Context, zone, instance string) (map[string]string, error) {
+	args := []string{
+		"compute", "instances", "describe", instance,
+		"--zone", zone,
+		"--format=json",
+	}
+	
+	_, err := u.RunGcloudCommand(ctx, args...)
+	if err != nil {
+		return nil, err
+	}
+	
+	// Parse JSON output to extract alias IPs
+	// This is a simplified version - you might want to use proper JSON parsing
+	aliasIPs := make(map[string]string)
+	// TODO: Implement proper JSON parsing to extract networkInterfaces[0].aliasIpRanges
+	
+	return aliasIPs, nil
 }
 
 // CreateOrUpdateHealthCheck creates or updates a health check
 func (c *Client) CreateOrUpdateHealthCheck(ctx context.Context, config HealthCheckConfig) (*HealthCheck, error) {
 	// Check if health check exists
-	output, err := c.executeGCloudCommand(ctx,
+	output, err := c.Utils.RunGcloudCommand(ctx,
 		"compute", "health-checks", "describe", config.Name,
 		"--region", config.Region,
 		"--format", "json",
@@ -124,13 +256,13 @@ func (c *Client) CreateOrUpdateHealthCheck(ctx context.Context, config HealthChe
 	)
 
 	// Execute create or update command
-	_, err = c.executeGCloudCommandWithRetry(ctx, 3, args...)
+	_, err = c.Utils.RunGcloudCommandWithRetry(ctx, 3, args...)
 	if err != nil {
 		return nil, err
 	}
 
 	// Get health check details
-	output, err = c.executeGCloudCommand(ctx,
+	output, err = c.Utils.RunGcloudCommand(ctx,
 		"compute", "health-checks", "describe", config.Name,
 		"--region", config.Region,
 		"--format", "json",
@@ -150,14 +282,14 @@ func (c *Client) CreateOrUpdateHealthCheck(ctx context.Context, config HealthChe
 // CreateOrUpdateInstanceGroup creates or updates an unmanaged instance group
 func (c *Client) CreateOrUpdateInstanceGroup(ctx context.Context, config InstanceGroupConfig) (*InstanceGroup, error) {
 	// Check if instance group exists
-	_, err := c.executeGCloudCommand(ctx,
+	_, err := c.Utils.RunGcloudCommand(ctx,
 		"compute", "instance-groups", "unmanaged", "describe", config.Name,
 		"--zone", config.Zone,
 	)
 
 	if err != nil && strings.Contains(err.Error(), "not found") {
 		// Create instance group
-		_, err = c.executeGCloudCommandWithRetry(ctx, 3,
+		_, err = c.Utils.RunGcloudCommandWithRetry(ctx, 3,
 			"compute", "instance-groups", "unmanaged", "create", config.Name,
 			"--zone", config.Zone,
 		)
@@ -168,7 +300,7 @@ func (c *Client) CreateOrUpdateInstanceGroup(ctx context.Context, config Instanc
 
 	// Add instances to group
 	for _, instance := range config.Instances {
-		_, err = c.executeGCloudCommand(ctx,
+		_, err = c.Utils.RunGcloudCommand(ctx,
 			"compute", "instance-groups", "unmanaged", "add-instances", config.Name,
 			"--instances", instance,
 			"--zone", config.Zone,
@@ -190,7 +322,7 @@ func (c *Client) CreateOrUpdateInstanceGroup(ctx context.Context, config Instanc
 // CreateOrUpdateBackendService creates or updates a backend service
 func (c *Client) CreateOrUpdateBackendService(ctx context.Context, config BackendServiceConfig) (*BackendService, error) {
 	// Check if backend service exists
-	existingOutput, err := c.executeGCloudCommand(ctx,
+	existingOutput, err := c.Utils.RunGcloudCommand(ctx,
 		"compute", "backend-services", "describe", config.Name,
 		"--region", config.Region,
 		"--format", "json",
@@ -200,7 +332,7 @@ func (c *Client) CreateOrUpdateBackendService(ctx context.Context, config Backen
 
 	if !backendServiceExists {
 		// Create backend service
-		_, err = c.executeGCloudCommandWithRetry(ctx, 3,
+		_, err = c.Utils.RunGcloudCommandWithRetry(ctx, 3,
 			"compute", "backend-services", "create", config.Name,
 			"--protocol", config.Protocol,
 			"--health-checks", config.HealthCheck,
@@ -232,7 +364,7 @@ func (c *Client) CreateOrUpdateBackendService(ctx context.Context, config Backen
 						}
 					}
 					if !found {
-						c.executeGCloudCommand(ctx,
+						c.Utils.RunGcloudCommand(ctx,
 							"compute", "backend-services", "remove-backend", config.Name,
 							"--instance-group", igName,
 							"--instance-group-zone", config.Zone,
@@ -243,7 +375,7 @@ func (c *Client) CreateOrUpdateBackendService(ctx context.Context, config Backen
 			}
 
 			// Update backend service health check
-			_, err = c.executeGCloudCommand(ctx,
+			_, err = c.Utils.RunGcloudCommand(ctx,
 				"compute", "backend-services", "update", config.Name,
 				"--health-checks", config.HealthCheck,
 				"--region", config.Region,
@@ -255,7 +387,7 @@ func (c *Client) CreateOrUpdateBackendService(ctx context.Context, config Backen
 			// Add only new instance groups that don't exist yet
 			for _, ig := range config.InstanceGroups {
 				if !existingBackendsMap[ig] {
-					_, err = c.executeGCloudCommand(ctx,
+					_, err = c.Utils.RunGcloudCommand(ctx,
 						"compute", "backend-services", "add-backend", config.Name,
 						"--instance-group", ig,
 						"--instance-group-zone", config.Zone,
@@ -270,7 +402,7 @@ func (c *Client) CreateOrUpdateBackendService(ctx context.Context, config Backen
 			// If we can't parse existing backend service, fall back to adding all
 			// but ignore duplicate errors
 			for _, ig := range config.InstanceGroups {
-				_, err = c.executeGCloudCommand(ctx,
+				_, err = c.Utils.RunGcloudCommand(ctx,
 					"compute", "backend-services", "add-backend", config.Name,
 					"--instance-group", ig,
 					"--instance-group-zone", config.Zone,
@@ -286,7 +418,7 @@ func (c *Client) CreateOrUpdateBackendService(ctx context.Context, config Backen
 	// If backend service was just created, add all instance groups
 	if !backendServiceExists {
 		for _, ig := range config.InstanceGroups {
-			_, err = c.executeGCloudCommand(ctx,
+			_, err = c.Utils.RunGcloudCommand(ctx,
 				"compute", "backend-services", "add-backend", config.Name,
 				"--instance-group", ig,
 				"--instance-group-zone", config.Zone,
@@ -299,7 +431,7 @@ func (c *Client) CreateOrUpdateBackendService(ctx context.Context, config Backen
 	}
 
 	// Get backend service details
-	output, err := c.executeGCloudCommand(ctx,
+	output, err := c.Utils.RunGcloudCommand(ctx,
 		"compute", "backend-services", "describe", config.Name,
 		"--region", config.Region,
 		"--format", "json",
@@ -319,7 +451,7 @@ func (c *Client) CreateOrUpdateBackendService(ctx context.Context, config Backen
 // CreateOrUpdateForwardingRule creates or updates a forwarding rule
 func (c *Client) CreateOrUpdateForwardingRule(ctx context.Context, config ForwardingRuleConfig) (*ForwardingRule, error) {
 	// Check if forwarding rule exists
-	_, err := c.executeGCloudCommand(ctx,
+	_, err := c.Utils.RunGcloudCommand(ctx,
 		"compute", "forwarding-rules", "describe", config.Name,
 		"--region", config.Region,
 	)
@@ -349,14 +481,14 @@ func (c *Client) CreateOrUpdateForwardingRule(ctx context.Context, config Forwar
 			}
 		}
 
-		_, err = c.executeGCloudCommandWithRetry(ctx, 3, args...)
+		_, err = c.Utils.RunGcloudCommandWithRetry(ctx, 3, args...)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create forwarding rule: %w", err)
 		}
 	}
 
 	// Get forwarding rule details (includes public IP)
-	output, err := c.executeGCloudCommand(ctx,
+	output, err := c.Utils.RunGcloudCommand(ctx,
 		"compute", "forwarding-rules", "describe", config.Name,
 		"--region", config.Region,
 		"--format", "json",
@@ -376,7 +508,7 @@ func (c *Client) CreateOrUpdateForwardingRule(ctx context.Context, config Forwar
 // CreateOrUpdateFirewallRule creates or updates a firewall rule
 func (c *Client) CreateOrUpdateFirewallRule(ctx context.Context, config FirewallRuleConfig) (*FirewallRule, error) {
 	// Check if firewall rule exists
-	_, err := c.executeGCloudCommand(ctx,
+	_, err := c.Utils.RunGcloudCommand(ctx,
 		"compute", "firewall-rules", "describe", config.Name,
 	)
 
@@ -404,7 +536,7 @@ func (c *Client) CreateOrUpdateFirewallRule(ctx context.Context, config Firewall
 			args = append(args, "--target-tags", strings.Join(config.Tags, ","))
 		}
 
-		_, err = c.executeGCloudCommandWithRetry(ctx, 3, args...)
+		_, err = c.Utils.RunGcloudCommandWithRetry(ctx, 3, args...)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create firewall rule: %w", err)
 		}
@@ -420,7 +552,7 @@ func (c *Client) CreateOrUpdateFirewallRule(ctx context.Context, config Firewall
 			args = append(args, "--target-tags", strings.Join(config.Tags, ","))
 		}
 
-		_, err = c.executeGCloudCommand(ctx, args...)
+		_, err = c.Utils.RunGcloudCommand(ctx, args...)
 		if err != nil {
 			return nil, fmt.Errorf("failed to update firewall rule: %w", err)
 		}
@@ -433,7 +565,7 @@ func (c *Client) CreateOrUpdateFirewallRule(ctx context.Context, config Firewall
 
 // GetBackendServiceByName gets a backend service by its name
 func (c *Client) GetBackendServiceByName(ctx context.Context, name string, region string) (*BackendService, error) {
-	output, err := c.executeGCloudCommand(ctx,
+	output, err := c.Utils.RunGcloudCommand(ctx,
 		"compute", "backend-services", "describe", name,
 		"--region", region,
 		"--format", "json",
@@ -452,7 +584,7 @@ func (c *Client) GetBackendServiceByName(ctx context.Context, name string, regio
 
 // ListBackendServices lists all backend services in a region
 func (c *Client) ListBackendServices(ctx context.Context, region string) ([]*BackendService, error) {
-	output, err := c.executeGCloudCommand(ctx,
+	output, err := c.Utils.RunGcloudCommand(ctx,
 		"compute", "backend-services", "list",
 		"--regions", region,
 		"--format", "json",
@@ -546,7 +678,7 @@ func (c *Client) FindCiliumBackendService(ctx context.Context, serviceName strin
 
 // ListForwardingRules lists all forwarding rules in a region
 func (c *Client) ListForwardingRules(ctx context.Context, region string) ([]*ForwardingRule, error) {
-	output, err := c.executeGCloudCommand(ctx,
+	output, err := c.Utils.RunGcloudCommand(ctx,
 		"compute", "forwarding-rules", "list",
 		"--regions", region,
 		"--format", "json",
@@ -642,7 +774,7 @@ func (c *Client) UpdateBackendServiceBackends(ctx context.Context, backendServic
 	// Add only new instance groups that don't exist yet
 	for _, ig := range instanceGroups {
 		if !existingBackendsMap[ig] {
-			_, err = c.executeGCloudCommand(ctx,
+			_, err = c.Utils.RunGcloudCommand(ctx,
 				"compute", "backend-services", "add-backend", backendServiceName,
 				"--instance-group", ig,
 				"--instance-group-zone", zone,
@@ -660,28 +792,28 @@ func (c *Client) UpdateBackendServiceBackends(ctx context.Context, backendServic
 // DeleteLoadBalancer deletes all GCP resources for a load balancer
 func (c *Client) DeleteLoadBalancer(ctx context.Context, name string) error {
 	// Delete forwarding rule
-	c.executeGCloudCommand(ctx,
+	c.Utils.RunGcloudCommand(ctx,
 		"compute", "forwarding-rules", "delete", fmt.Sprintf("%s-forwarding-rule", name),
 		"--region", c.Region,
 		"--quiet",
 	)
 
 	// Delete backend service
-	c.executeGCloudCommand(ctx,
+	c.Utils.RunGcloudCommand(ctx,
 		"compute", "backend-services", "delete", fmt.Sprintf("%s-backend", name),
 		"--region", c.Region,
 		"--quiet",
 	)
 
 	// Delete health check
-	c.executeGCloudCommand(ctx,
+	c.Utils.RunGcloudCommand(ctx,
 		"compute", "health-checks", "delete", fmt.Sprintf("%s-health-check", name),
 		"--region", c.Region,
 		"--quiet",
 	)
 
 	// Delete firewall rules - list all rules matching our pattern
-	fwOutput, _ := c.executeGCloudCommand(ctx,
+	fwOutput, _ := c.Utils.RunGcloudCommand(ctx,
 		"compute", "firewall-rules", "list",
 		"--filter", fmt.Sprintf("name:%s-allow-*", name),
 		"--format", "value(name)",
@@ -690,7 +822,7 @@ func (c *Client) DeleteLoadBalancer(ctx context.Context, name string) error {
 		fwRules := strings.Split(strings.TrimSpace(fwOutput), "\n")
 		for _, fwRule := range fwRules {
 			if fwRule != "" {
-				c.executeGCloudCommand(ctx,
+				c.Utils.RunGcloudCommand(ctx,
 					"compute", "firewall-rules", "delete", fwRule,
 					"--quiet",
 				)
@@ -703,7 +835,7 @@ func (c *Client) DeleteLoadBalancer(ctx context.Context, name string) error {
 	igName := fmt.Sprintf("%s-ig", name)
 	// Try to delete from all zones since we might not know the exact zone
 	// First try the configured zone
-	_, err := c.executeGCloudCommand(ctx,
+	_, err := c.Utils.RunGcloudCommand(ctx,
 		"compute", "instance-groups", "unmanaged", "delete", igName,
 		"--zone", c.Zone,
 		"--quiet",
@@ -713,7 +845,7 @@ func (c *Client) DeleteLoadBalancer(ctx context.Context, name string) error {
 	// list all instance groups and find the correct zone
 	if err != nil && strings.Contains(err.Error(), "not found") {
 		// List instance groups across all zones to find where it exists
-		output, listErr := c.executeGCloudCommand(ctx,
+		output, listErr := c.Utils.RunGcloudCommand(ctx,
 			"compute", "instance-groups", "unmanaged", "list",
 			"--filter", fmt.Sprintf("name=%s", igName),
 			"--format", "value(zone)",
@@ -726,7 +858,7 @@ func (c *Client) DeleteLoadBalancer(ctx context.Context, name string) error {
 				zone = parts[len(parts)-1]
 			}
 			// Try deleting from the found zone
-			c.executeGCloudCommand(ctx,
+			c.Utils.RunGcloudCommand(ctx,
 				"compute", "instance-groups", "unmanaged", "delete", igName,
 				"--zone", zone,
 				"--quiet",
@@ -740,7 +872,7 @@ func (c *Client) DeleteLoadBalancer(ctx context.Context, name string) error {
 // GetNodeNetwork gets the VPC network that a node (instance) belongs to
 func (c *Client) GetNodeNetwork(ctx context.Context, nodeName string, zone string) (string, error) {
 	// Get instance details to find its network interface
-	output, err := c.executeGCloudCommand(ctx,
+	output, err := c.Utils.RunGcloudCommand(ctx,
 		"compute", "instances", "describe", nodeName,
 		"--zone", zone,
 		"--format", "value(networkInterfaces[0].network)",

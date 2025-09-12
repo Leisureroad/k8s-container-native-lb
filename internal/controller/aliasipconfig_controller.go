@@ -20,10 +20,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os/exec"
-	"strings"
 
 	networkv1alpha1 "asia-southeast1-docker.pkg.dev/flius-vpc-3/flius-k8s-repo/k8s-lb-operator/api/v1alpha1"
+	"asia-southeast1-docker.pkg.dev/flius-vpc-3/flius-k8s-repo/k8s-lb-operator/pkg/gcp"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -40,7 +39,8 @@ import (
 // AliasIPConfigReconciler reconciles a AliasIPConfig object
 type AliasIPConfigReconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
+	Scheme   *runtime.Scheme
+	GCPUtils *gcp.Utils
 }
 
 //+kubebuilder:rbac:groups=network.k8s.io,resources=aliasipconfigs,verbs=get;list;watch;create;update;patch;delete
@@ -87,21 +87,21 @@ func (r *AliasIPConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	// 5. Parse provider ID to get instance name and zone
-	zone, instanceName, err := parseProviderID(node.Spec.ProviderID)
+	zone, instanceName, err := gcp.ParseProviderID(node.Spec.ProviderID)
 	if err != nil {
 		logger.Error(err, "Failed to parse ProviderID", "ProviderID", node.Spec.ProviderID)
 		return ctrl.Result{}, err
 	}
 
-	// 6. Get the project ID
-	projectID, err := GetProjectID()
-	if err != nil {
-		logger.Error(err, "Failed to get project ID")
-		return ctrl.Result{}, err
+	// 6. Get the project ID from GCPUtils
+	projectID := r.GCPUtils.ProjectID
+	if projectID == "" {
+		logger.Error(fmt.Errorf("project ID not set"), "Project ID is empty")
+		return ctrl.Result{}, fmt.Errorf("project ID not set")
 	}
 
 	// 7. Check if GCE instance has the correct alias IP configuration
-	allAliasIPs, err := getAllInstanceAliasIPs(projectID, zone, instanceName)
+	allAliasIPs, err := r.getAllInstanceAliasIPs(ctx, zone, instanceName)
 	if err != nil {
 		logger.Error(err, "Failed to check existing alias IPs", "instance", instanceName)
 		return ctrl.Result{}, err
@@ -177,7 +177,7 @@ func (r *AliasIPConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	// 8. Update alias IP configuration if needed
 	if needsUpdate {
 		logger.Info("Updating Alias IP configuration for node", "node", node.Name, "cidr", node.Spec.PodCIDR, "gcpInstance", instanceName, "zone", zone)
-		if err := runGcloudCommand(projectID, zone, instanceName, config.Spec.IPAliasRangeName, node.Spec.PodCIDR); err != nil {
+		if err := r.runGcloudCommand(ctx, zone, instanceName, config.Spec.IPAliasRangeName, node.Spec.PodCIDR); err != nil {
 			logger.Error(err, "Failed to execute gcloud command")
 			return ctrl.Result{}, err
 		}
@@ -203,20 +203,20 @@ type aliasIPInfo struct {
 	CIDR      string
 }
 
-func getAllInstanceAliasIPs(project, zone, instance string) ([]aliasIPInfo, error) {
-	cmd := exec.Command("gcloud", "compute", "instances", "describe", instance,
-		"--zone="+zone,
-		"--project="+project,
+func (r *AliasIPConfigReconciler) getAllInstanceAliasIPs(ctx context.Context, zone, instance string) ([]aliasIPInfo, error) {
+	args := []string{
+		"compute", "instances", "describe", instance,
+		"--zone=" + zone,
 		"--format=json",
-	)
-	output, err := cmd.CombinedOutput()
+	}
+	output, err := r.GCPUtils.RunGcloudCommand(ctx, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to describe instance: %s, output: %s", err, string(output))
 	}
 
 	// Parse JSON output to extract all alias IPs
 	var instanceData map[string]interface{}
-	if err := json.Unmarshal(output, &instanceData); err != nil {
+	if err := json.Unmarshal([]byte(output), &instanceData); err != nil {
 		return nil, fmt.Errorf("failed to parse instance data: %w", err)
 	}
 
@@ -245,51 +245,21 @@ func getAllInstanceAliasIPs(project, zone, instance string) ([]aliasIPInfo, erro
 	return aliasIPs, nil
 }
 
-func runGcloudCommand(project, zone, instance, ipAliasRangeName, cidr string) error {
+// runGcloudCommand executes gcloud command to update alias IP configuration
+func (r *AliasIPConfigReconciler) runGcloudCommand(ctx context.Context, zone, instance, ipAliasRangeName, cidr string) error {
 	// Only set the alias IP for our managed range, removing all others
-	cmd := exec.Command("gcloud", "compute", "instances", "network-interfaces", "update", instance,
-		"--zone="+zone,
-		"--project="+project,
+	args := []string{
+		"compute", "instances", "network-interfaces", "update", instance,
+		"--zone=" + zone,
 		"--aliases", fmt.Sprintf("%s:%s", ipAliasRangeName, cidr),
-	)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("gcloud command failed: %s, output: %s", err, string(output))
 	}
-	return nil
+	_, err := r.GCPUtils.RunGcloudCommand(ctx, args...)
+	return err
 }
 
-func parseProviderID(providerID string) (zone, instance string, err error) {
-	if !strings.HasPrefix(providerID, "gce://") {
-		return "", "", fmt.Errorf("providerID is not for GCE: %s", providerID)
-	}
-	parts := strings.Split(strings.TrimPrefix(providerID, "gce://"), "/")
-	if len(parts) != 3 {
-		return "", "", fmt.Errorf("unexpected format for providerID: %s", providerID)
-	}
-	zone = parts[1]
-	instance = parts[2]
-	return zone, instance, nil
-}
+// parseProviderID is now handled by gcp.ParseProviderID
 
-// GetProjectID retrieves the GCP project ID from metadata service or gcloud config
-func GetProjectID() (string, error) {
-	// First try to get from GCE metadata service
-	cmd := exec.Command("curl", "-s", "-H", "Metadata-Flavor: Google", 
-		"http://metadata.google.internal/computeMetadata/v1/project/project-id")
-	output, err := cmd.Output()
-	if err == nil && len(output) > 0 {
-		return strings.TrimSpace(string(output)), nil
-	}
-
-	// Fallback to gcloud config
-	cmd = exec.Command("gcloud", "config", "get-value", "project")
-	output, err = cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("failed to get project ID: %w", err)
-	}
-	return strings.TrimSpace(string(output)), nil
-}
+// GetProjectID is now handled by gcp.GetProjectID
 
 
 func (r *AliasIPConfigReconciler) SetupWithManager(mgr ctrl.Manager) error {
