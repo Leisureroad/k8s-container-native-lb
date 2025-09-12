@@ -789,6 +789,66 @@ func (c *Client) UpdateBackendServiceBackends(ctx context.Context, backendServic
 	return nil
 }
 
+// GetInstanceGroup gets an instance group by name and zone
+func (c *Client) GetInstanceGroup(ctx context.Context, name string, zone string) (*InstanceGroup, error) {
+	output, err := c.executeGCloudCommand(ctx,
+		"compute", "instance-groups", "unmanaged", "describe", name,
+		"--zone", zone,
+		"--format", "json",
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	var ig InstanceGroup
+	if err := json.Unmarshal([]byte(output), &ig); err != nil {
+		return nil, fmt.Errorf("failed to parse instance group: %w", err)
+	}
+
+	return &ig, nil
+}
+
+// GetInstanceGroupMembers lists all instances in an instance group
+func (c *Client) GetInstanceGroupMembers(ctx context.Context, name string, zone string) ([]string, error) {
+	output, err := c.executeGCloudCommand(ctx,
+		"compute", "instance-groups", "unmanaged", "list-instances", name,
+		"--zone", zone,
+		"--format", "value(instance)",
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	if output == "" {
+		return []string{}, nil
+	}
+
+	// Extract instance names from the output
+	lines := strings.Split(strings.TrimSpace(output), "\n")
+	var instances []string
+	for _, line := range lines {
+		if line != "" {
+			// The output contains full instance URLs, extract just the name
+			parts := strings.Split(line, "/")
+			if len(parts) > 0 {
+				instances = append(instances, parts[len(parts)-1])
+			}
+		}
+	}
+
+	return instances, nil
+}
+
+// AddInstanceToGroup adds an instance to an instance group
+func (c *Client) AddInstanceToGroup(ctx context.Context, groupName string, zone string, instanceName string) error {
+	_, err := c.executeGCloudCommand(ctx,
+		"compute", "instance-groups", "unmanaged", "add-instances", groupName,
+		"--instances", instanceName,
+		"--zone", zone,
+	)
+	return err
+}
+
 // DeleteLoadBalancer deletes all GCP resources for a load balancer
 func (c *Client) DeleteLoadBalancer(ctx context.Context, name string) error {
 	// Delete forwarding rule
@@ -830,8 +890,10 @@ func (c *Client) DeleteLoadBalancer(ctx context.Context, name string) error {
 		}
 	}
 
-	// Delete instance groups
-	// The instance group name follows the pattern: lbName-ig
+	// Note: We don't delete shared instance groups (k8s-ig-*) here
+	// as they may be used by other services. The old per-service instance groups
+	// are no longer created, but we keep this code for backward compatibility
+	// to clean up any legacy instance groups
 	igName := fmt.Sprintf("%s-ig", name)
 	// Try to delete from all zones since we might not know the exact zone
 	// First try the configured zone

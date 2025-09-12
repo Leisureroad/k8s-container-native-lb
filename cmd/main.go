@@ -242,13 +242,17 @@ func main() {
 	}
 	setupLog.Info("AliasIPConfig controller setup completed")
 
+	// Create instance group manager
+	instanceGroupManager := gcp.NewInstanceGroupManager(gcpClient)
+
 	// Setup LoadBalancer controller
 	setupLog.Info("Setting up LoadBalancer controller")
 	if err := (&controller.LoadBalancerReconciler{
-		Client:    mgr.GetClient(),
-		Log:       ctrl.Log.WithName("controllers").WithName("LoadBalancer"),
-		Scheme:    mgr.GetScheme(),
-		GCPClient: gcpClient,
+		Client:               mgr.GetClient(),
+		Log:                  ctrl.Log.WithName("controllers").WithName("LoadBalancer"),
+		Scheme:               mgr.GetScheme(),
+		GCPClient:            gcpClient,
+		InstanceGroupManager: instanceGroupManager,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "LoadBalancer")
 		os.Exit(1)

@@ -51,18 +51,7 @@ type AliasIPConfigReconciler struct {
 func (r *AliasIPConfigReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
-	// 1. Fetch the Node object
-	var node corev1.Node
-	if err := r.Get(ctx, req.NamespacedName, &node); err != nil {
-		if errors.IsNotFound(err) {
-			logger.Info("Node not found. Ignoring since object must be deleted.")
-			return ctrl.Result{}, nil
-		}
-		logger.Error(err, "Failed to get Node")
-		return ctrl.Result{}, err
-	}
-
-	// 2. Fetch the AliasIPConfig configuration
+	// 1. Fetch the AliasIPConfig configuration
 	var configList networkv1alpha1.AliasIPConfigList
 	if err := r.List(ctx, &configList, &client.ListOptions{}); err != nil {
 		logger.Error(err, "Failed to list AliasIPConfig resources")
@@ -74,13 +63,24 @@ func (r *AliasIPConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 	config := configList.Items[0]
 
+	// 2. Fetch the Node object
+	var node corev1.Node
+	if err := r.Get(ctx, req.NamespacedName, &node); err != nil {
+		if errors.IsNotFound(err) {
+			// Node is deleted, handle cleanup
+			return r.handleNodeDeletion(ctx, req.NamespacedName.Name, &config)
+		}
+		logger.Error(err, "Failed to get Node")
+		return ctrl.Result{}, err
+	}
+
 	// 3. Check if node has a valid ProviderID
 	if node.Spec.ProviderID == "" {
 		logger.Info("Node has no ProviderID, skipping alias IP assignment", "node", node.Name)
 		return ctrl.Result{}, nil
 	}
 
-	// 4. Check if node has a PodCIDR assigned by Cilium
+	// 4. Check if node has a PodCIDR assigned
 	if node.Spec.PodCIDR == "" {
 		logger.Info("Node has no PodCIDR assigned, skipping alias IP assignment", "node", node.Name)
 		return ctrl.Result{}, nil
@@ -145,13 +145,18 @@ func (r *AliasIPConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			"rangeName", config.Spec.IPAliasRangeName)
 		
 		// Update the config status with the existing assignment
-		if config.Status.AssignedCIDRs == nil {
-			config.Status.AssignedCIDRs = make(map[string]string)
+		if config.Status.NodeStatus == nil {
+			config.Status.NodeStatus = make(map[string]networkv1alpha1.NodeStatus)
 		}
-		config.Status.AssignedCIDRs[node.Name] = node.Spec.PodCIDR
-		if err := r.Status().Update(ctx, &config); err != nil {
-			logger.Error(err, "Failed to update AliasIPConfig status")
-			return ctrl.Result{}, err
+		if _, ok := config.Status.NodeStatus[node.Name]; !ok || config.Status.NodeStatus[node.Name].AssignedCIDR != node.Spec.PodCIDR {
+			config.Status.NodeStatus[node.Name] = networkv1alpha1.NodeStatus{
+				AssignedCIDR: node.Spec.PodCIDR,
+				ProviderID:   node.Spec.ProviderID,
+			}
+			if err := r.Status().Update(ctx, &config); err != nil {
+				logger.Error(err, "Failed to update AliasIPConfig status")
+				return ctrl.Result{}, err
+			}
 		}
 
 		return ctrl.Result{}, nil
@@ -184,10 +189,13 @@ func (r *AliasIPConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	// 9. Update the config status with the new assignment
-	if config.Status.AssignedCIDRs == nil {
-		config.Status.AssignedCIDRs = make(map[string]string)
+	if config.Status.NodeStatus == nil {
+		config.Status.NodeStatus = make(map[string]networkv1alpha1.NodeStatus)
 	}
-	config.Status.AssignedCIDRs[node.Name] = node.Spec.PodCIDR
+	config.Status.NodeStatus[node.Name] = networkv1alpha1.NodeStatus{
+		AssignedCIDR: node.Spec.PodCIDR,
+		ProviderID:   node.Spec.ProviderID,
+	}
 	if err := r.Status().Update(ctx, &config); err != nil {
 		logger.Error(err, "Failed to update AliasIPConfig status")
 		return ctrl.Result{}, err
@@ -197,6 +205,42 @@ func (r *AliasIPConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	return ctrl.Result{}, nil
 }
 
+func (r *AliasIPConfigReconciler) handleNodeDeletion(ctx context.Context, nodeName string, config *networkv1alpha1.AliasIPConfig) (ctrl.Result, error) {
+	logger := log.FromContext(ctx)
+	logger.Info("Node deleted, cleaning up alias IP", "node", nodeName)
+
+	if config.Status.NodeStatus == nil {
+		return ctrl.Result{}, nil
+	}
+
+	nodeStatus, ok := config.Status.NodeStatus[nodeName]
+	if !ok || nodeStatus.ProviderID == "" {
+		logger.Info("No provider ID found for deleted node in status, skipping cleanup", "node", nodeName)
+		return ctrl.Result{}, nil
+	}
+
+	zone, instanceName, err := gcp.ParseProviderID(nodeStatus.ProviderID)
+	if err != nil {
+		logger.Error(err, "Failed to parse ProviderID from status", "ProviderID", nodeStatus.ProviderID)
+		return ctrl.Result{}, err
+	}
+
+	logger.Info("Removing alias IP from GCE instance", "instance", instanceName)
+	// To remove the alias IP, we update the instance with an empty alias for the given range.
+	if err := r.runGcloudCommand(ctx, zone, instanceName, config.Spec.IPAliasRangeName, ""); err != nil {
+		logger.Error(err, "Failed to remove alias IP")
+		return ctrl.Result{}, err
+	}
+
+	delete(config.Status.NodeStatus, nodeName)
+	if err := r.Status().Update(ctx, config); err != nil {
+		logger.Error(err, "Failed to update AliasIPConfig status after node deletion")
+		return ctrl.Result{}, err
+	}
+
+	logger.Info("Successfully cleaned up alias IP for deleted node", "node", nodeName)
+	return ctrl.Result{}, nil
+}
 
 type aliasIPInfo struct {
 	RangeName string
@@ -214,7 +258,6 @@ func (r *AliasIPConfigReconciler) getAllInstanceAliasIPs(ctx context.Context, zo
 		return nil, fmt.Errorf("failed to describe instance: %s, output: %s", err, string(output))
 	}
 
-	// Parse JSON output to extract all alias IPs
 	var instanceData map[string]interface{}
 	if err := json.Unmarshal([]byte(output), &instanceData); err != nil {
 		return nil, fmt.Errorf("failed to parse instance data: %w", err)
@@ -247,23 +290,24 @@ func (r *AliasIPConfigReconciler) getAllInstanceAliasIPs(ctx context.Context, zo
 
 // runGcloudCommand executes gcloud command to update alias IP configuration
 func (r *AliasIPConfigReconciler) runGcloudCommand(ctx context.Context, zone, instance, ipAliasRangeName, cidr string) error {
-	// Only set the alias IP for our managed range, removing all others
+	// Set the alias IP for our managed range
 	args := []string{
 		"compute", "instances", "network-interfaces", "update", instance,
 		"--zone=" + zone,
-		"--aliases", fmt.Sprintf("%s:%s", ipAliasRangeName, cidr),
 	}
+	if cidr != "" {
+		args = append(args, "--aliases", fmt.Sprintf("%s:%s", ipAliasRangeName, cidr))
+	} else {
+		// Remove alias IP by setting empty aliases
+		args = append(args, "--aliases", "")
+	}
+	
 	_, err := r.GCPUtils.RunGcloudCommand(ctx, args...)
 	return err
 }
 
-// parseProviderID is now handled by gcp.ParseProviderID
-
-// GetProjectID is now handled by gcp.GetProjectID
-
-
 func (r *AliasIPConfigReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	// Reconcile all nodes on startup and when nodes are created
+	// Reconcile all nodes on startup and when nodes are created or deleted
 	predicate := predicate.Funcs{
 		CreateFunc: func(e event.CreateEvent) bool {
 			return true
@@ -273,7 +317,7 @@ func (r *AliasIPConfigReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			return true
 		},
 		DeleteFunc: func(e event.DeleteEvent) bool {
-			return false
+			return true
 		},
 		GenericFunc: func(e event.GenericEvent) bool {
 			return false

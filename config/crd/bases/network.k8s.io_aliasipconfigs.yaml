@@ -51,11 +51,22 @@ spec:
           status:
             description: AliasIPConfigStatus defines the observed state of AliasIPConfig
             properties:
-              assignedCIDRs:
+              nodeStatus:
                 additionalProperties:
-                  type: string
-                description: AssignedCIDRs maps node names to the CIDR range assigned
-                  to them.
+                  description: NodeStatus holds the status information for a single
+                    node.
+                  properties:
+                    assignedCIDR:
+                      description: AssignedCIDR is the CIDR range assigned to the
+                        node.
+                      type: string
+                    providerID:
+                      description: ProviderID is the cloud provider's unique identifier
+                        for the node.
+                      type: string
+                  type: object
+                description: NodeStatus maps node names to their status, including
+                  assigned CIDR and ProviderID.
                 type: object
             type: object
         type: object

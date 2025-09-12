@@ -34,14 +34,16 @@ import (
 
 	networkingv1alpha1 "asia-southeast1-docker.pkg.dev/flius-vpc-3/flius-k8s-repo/k8s-lb-operator/api/networking/v1alpha1"
 	"asia-southeast1-docker.pkg.dev/flius-vpc-3/flius-k8s-repo/k8s-lb-operator/pkg/gcp"
+	"asia-southeast1-docker.pkg.dev/flius-vpc-3/flius-k8s-repo/k8s-lb-operator/pkg/utils"
 )
 
 // LoadBalancerReconciler reconciles a LoadBalancer object
 type LoadBalancerReconciler struct {
 	client.Client
-	Log       logr.Logger
-	Scheme    *runtime.Scheme
-	GCPClient *gcp.Client
+	Log                  logr.Logger
+	Scheme               *runtime.Scheme
+	GCPClient            *gcp.Client
+	InstanceGroupManager *gcp.InstanceGroupManager
 }
 
 //+kubebuilder:rbac:groups=networking.io,resources=loadbalancers,verbs=get;list;watch;create;update;patch;delete
@@ -257,27 +259,44 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 		}
 	}
 
-	// Create or update unmanaged instance group
-	// All nodes for this service should be in the same instance group
+	// Create or update shared instance groups
+	// Nodes are grouped by zone and share instance groups across services
 	instanceGroups := []string{}
 	if len(nodes) > 0 {
-		// Collect all node names for the instance group
-		nodeNames := make([]string, 0, len(nodes))
+		// Convert nodes to NodeInfo with zone information
+		nodeInfos := make([]gcp.NodeInfo, 0, len(nodes))
 		for _, node := range nodes {
-			nodeNames = append(nodeNames, node.Name)
+			// Parse zone from provider ID
+			if node.Spec.ProviderID != "" {
+				zone, _, err := utils.ParseProviderID(node.Spec.ProviderID)
+				if err != nil {
+					r.Log.Error(err, "Failed to parse provider ID for node", "node", node.Name, "providerID", node.Spec.ProviderID)
+					// Skip this node if we can't determine its zone
+					continue
+				}
+				nodeInfos = append(nodeInfos, gcp.NodeInfo{
+					Name: node.Name,
+					Zone: zone,
+				})
+			} else {
+				// If no provider ID, try to use the LoadBalancer's zone as fallback
+				r.Log.Info("Node has no provider ID, using LoadBalancer zone", "node", node.Name, "zone", lb.Spec.Zone)
+				nodeInfos = append(nodeInfos, gcp.NodeInfo{
+					Name: node.Name,
+					Zone: lb.Spec.Zone,
+				})
+			}
 		}
 
-		// Create a single instance group for all nodes
-		igName := fmt.Sprintf("%s-ig", lbName)
-		ig, err := r.GCPClient.CreateOrUpdateInstanceGroup(ctx, gcp.InstanceGroupConfig{
-			Name:      igName,
-			Zone:      lb.Spec.Zone,
-			Instances: nodeNames,
-		})
+		// Get or create shared instance groups
+		instanceGroups, err = r.InstanceGroupManager.GetOrCreateSharedInstanceGroups(ctx, nodeInfos)
 		if err != nil {
-			return nil, fmt.Errorf("failed to create instance group: %w", err)
+			return nil, fmt.Errorf("failed to ensure shared instance groups: %w", err)
 		}
-		instanceGroups = append(instanceGroups, ig.Name)
+
+		// Register this service's usage of the instance groups
+		serviceKey := fmt.Sprintf("%s/%s", lb.Namespace, lb.Name)
+		r.InstanceGroupManager.RegisterServiceUsage(serviceKey, instanceGroups)
 	}
 
 	// Handle backend service differently for Cilium-managed LBs
@@ -521,6 +540,14 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 
 func (r *LoadBalancerReconciler) deleteExternalResources(ctx context.Context, lb *networkingv1alpha1.LoadBalancer) error {
 	lbName := fmt.Sprintf("%s-%s", lb.Namespace, lb.Name)
+	
+	// Unregister this service's usage of instance groups
+	serviceKey := fmt.Sprintf("%s/%s", lb.Namespace, lb.Name)
+	r.InstanceGroupManager.UnregisterServiceUsage(serviceKey)
+	
+	// Note: We don't delete the shared instance groups here as they may be used by other services
+	// Instance group cleanup should be handled by a separate periodic cleanup process
+	
 	return r.GCPClient.DeleteLoadBalancer(ctx, lbName)
 }
 
