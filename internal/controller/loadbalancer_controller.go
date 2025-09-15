@@ -34,7 +34,6 @@ import (
 
 	networkingv1alpha1 "asia-southeast1-docker.pkg.dev/flius-vpc-3/flius-k8s-repo/k8s-lb-operator/api/networking/v1alpha1"
 	"asia-southeast1-docker.pkg.dev/flius-vpc-3/flius-k8s-repo/k8s-lb-operator/pkg/gcp"
-	"asia-southeast1-docker.pkg.dev/flius-vpc-3/flius-k8s-repo/k8s-lb-operator/pkg/utils"
 )
 
 // LoadBalancerReconciler reconciles a LoadBalancer object
@@ -43,7 +42,6 @@ type LoadBalancerReconciler struct {
 	Log                  logr.Logger
 	Scheme               *runtime.Scheme
 	GCPClient            *gcp.Client
-	InstanceGroupManager *gcp.InstanceGroupManager
 }
 
 //+kubebuilder:rbac:groups=networking.io,resources=loadbalancers,verbs=get;list;watch;create;update;patch;delete
@@ -268,7 +266,7 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 		for _, node := range nodes {
 			// Parse zone from provider ID
 			if node.Spec.ProviderID != "" {
-				zone, _, err := utils.ParseProviderID(node.Spec.ProviderID)
+				zone, _, err := gcp.ParseProviderID(node.Spec.ProviderID)
 				if err != nil {
 					r.Log.Error(err, "Failed to parse provider ID for node", "node", node.Name, "providerID", node.Spec.ProviderID)
 					// Skip this node if we can't determine its zone
@@ -289,14 +287,14 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 		}
 
 		// Get or create shared instance groups
-		instanceGroups, err = r.InstanceGroupManager.GetOrCreateSharedInstanceGroups(ctx, nodeInfos)
+		instanceGroups, err = r.GCPClient.GetOrCreateSharedInstanceGroups(ctx, nodeInfos)
 		if err != nil {
 			return nil, fmt.Errorf("failed to ensure shared instance groups: %w", err)
 		}
 
 		// Register this service's usage of the instance groups
 		serviceKey := fmt.Sprintf("%s/%s", lb.Namespace, lb.Name)
-		r.InstanceGroupManager.RegisterServiceUsage(serviceKey, instanceGroups)
+		r.GCPClient.RegisterServiceUsage(serviceKey, instanceGroups)
 	}
 
 	// Handle backend service differently for Cilium-managed LBs
@@ -543,7 +541,7 @@ func (r *LoadBalancerReconciler) deleteExternalResources(ctx context.Context, lb
 	
 	// Unregister this service's usage of instance groups
 	serviceKey := fmt.Sprintf("%s/%s", lb.Namespace, lb.Name)
-	r.InstanceGroupManager.UnregisterServiceUsage(serviceKey)
+	r.GCPClient.UnregisterServiceUsage(serviceKey)
 	
 	// Note: We don't delete the shared instance groups here as they may be used by other services
 	// Instance group cleanup should be handled by a separate periodic cleanup process

@@ -29,7 +29,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"asia-southeast1-docker.pkg.dev/flius-vpc-3/flius-k8s-repo/k8s-lb-operator/pkg/gcp"
-	"asia-southeast1-docker.pkg.dev/flius-vpc-3/flius-k8s-repo/k8s-lb-operator/pkg/utils"
 )
 
 // InstanceGroupCleanupReconciler reconciles instance group membership
@@ -38,7 +37,6 @@ type InstanceGroupCleanupReconciler struct {
 	Log                  logr.Logger
 	Scheme               *runtime.Scheme
 	GCPClient            *gcp.Client
-	InstanceGroupManager *gcp.InstanceGroupManager
 	CleanupInterval      time.Duration
 }
 
@@ -66,7 +64,7 @@ func (r *InstanceGroupCleanupReconciler) Reconcile(ctx context.Context, req ctrl
 
 		// Parse zone from provider ID
 		if node.Spec.ProviderID != "" {
-			zone, _, err := utils.ParseProviderID(node.Spec.ProviderID)
+			zone, _, err := gcp.ParseProviderID(node.Spec.ProviderID)
 			if err != nil {
 				log.Error(err, "Failed to parse provider ID", "node", node.Name)
 				continue

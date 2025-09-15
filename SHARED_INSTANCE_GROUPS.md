@@ -41,7 +41,7 @@ The previous implementation created a separate instance group for each LoadBalan
 ```go
 // Parse zone from node's provider ID
 // Example: gce://project-id/us-central1-a/instance-name
-zone, _, err := utils.ParseProviderID(node.Spec.ProviderID)
+zone, _, err := gcp.ParseProviderID(node.Spec.ProviderID)
 ```
 
 ### Instance Group Naming

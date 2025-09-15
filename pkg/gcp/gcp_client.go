@@ -25,6 +25,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -34,6 +35,11 @@ type Client struct {
 	Region    string
 	Zone      string
 	Utils     *Utils
+	
+	// Instance group management fields
+	mu                      sync.Mutex
+	nodeToInstanceGroup     map[string]string   // node -> instance group name
+	serviceToInstanceGroups map[string][]string // service key -> list of instance groups
 }
 
 // Utils provides common GCP utility functions
@@ -52,10 +58,12 @@ type LoadBalancerResult struct {
 // NewClient creates a new GCP client
 func NewClient(projectID, region, zone string) *Client {
 	return &Client{
-		ProjectID: projectID,
-		Region:    region,
-		Zone:      zone,
-		Utils:     NewUtils(projectID),
+		ProjectID:               projectID,
+		Region:                  region,
+		Zone:                    zone,
+		Utils:                   NewUtils(projectID),
+		nodeToInstanceGroup:     make(map[string]string),
+		serviceToInstanceGroups: make(map[string][]string),
 	}
 }
 
@@ -961,4 +969,128 @@ func (c *Client) GetNodeNetwork(ctx context.Context, nodeName string, zone strin
 	}
 
 	return "", fmt.Errorf("failed to parse network name from URL: %s", networkURL)
+}
+
+// GetOrCreateSharedInstanceGroups ensures shared instance groups exist for the given nodes
+// and returns the list of instance group names
+func (c *Client) GetOrCreateSharedInstanceGroups(ctx context.Context, nodes []NodeInfo) ([]string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	// Group nodes by zone
+	nodesByZone := make(map[string][]string)
+	for _, node := range nodes {
+		nodesByZone[node.Zone] = append(nodesByZone[node.Zone], node.Name)
+	}
+
+	var instanceGroups []string
+	
+	// Create or update shared instance group for each zone
+	for zone, nodeNames := range nodesByZone {
+		// Use a consistent naming pattern for shared instance groups
+		igName := fmt.Sprintf("k8s-ig-%s", zone)
+		
+		// Get existing instance group or create new one
+		ig, err := c.ensureSharedInstanceGroup(ctx, igName, zone, nodeNames)
+		if err != nil {
+			return nil, fmt.Errorf("failed to ensure shared instance group for zone %s: %w", zone, err)
+		}
+		
+		instanceGroups = append(instanceGroups, ig.Name)
+		
+		// Update tracking
+		for _, nodeName := range nodeNames {
+			c.nodeToInstanceGroup[nodeName] = igName
+		}
+	}
+
+	return instanceGroups, nil
+}
+
+// ensureSharedInstanceGroup creates or updates a shared instance group
+func (c *Client) ensureSharedInstanceGroup(ctx context.Context, igName string, zone string, nodeNames []string) (*InstanceGroup, error) {
+	// Check if instance group exists
+	existingIG, err := c.GetInstanceGroup(ctx, igName, zone)
+	if err != nil && !strings.Contains(err.Error(), "not found") {
+		return nil, fmt.Errorf("failed to check instance group: %w", err)
+	}
+
+	if existingIG != nil {
+		// Instance group exists, ensure all nodes are added
+		// Get current members
+		currentMembers, err := c.GetInstanceGroupMembers(ctx, igName, zone)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get instance group members: %w", err)
+		}
+
+		// Create a set of current members for quick lookup
+		currentMemberSet := make(map[string]bool)
+		for _, member := range currentMembers {
+			currentMemberSet[member] = true
+		}
+
+		// Add any missing nodes
+		for _, nodeName := range nodeNames {
+			if !currentMemberSet[nodeName] {
+				err := c.AddInstanceToGroup(ctx, igName, zone, nodeName)
+				if err != nil && !strings.Contains(err.Error(), "already a member") {
+					return nil, fmt.Errorf("failed to add instance %s to group: %w", nodeName, err)
+				}
+			}
+		}
+
+		return existingIG, nil
+	}
+
+	// Create new shared instance group
+	ig, err := c.CreateOrUpdateInstanceGroup(ctx, InstanceGroupConfig{
+		Name:      igName,
+		Zone:      zone,
+		Instances: nodeNames,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create shared instance group: %w", err)
+	}
+
+	return ig, nil
+}
+
+// RegisterServiceUsage registers that a service is using certain instance groups
+func (c *Client) RegisterServiceUsage(serviceKey string, instanceGroups []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	
+	c.serviceToInstanceGroups[serviceKey] = instanceGroups
+}
+
+// UnregisterServiceUsage removes a service's usage registration
+func (c *Client) UnregisterServiceUsage(serviceKey string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	
+	delete(c.serviceToInstanceGroups, serviceKey)
+}
+
+// GetServiceInstanceGroups returns the instance groups used by a service
+func (c *Client) GetServiceInstanceGroups(serviceKey string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	
+	return c.serviceToInstanceGroups[serviceKey]
+}
+
+// CleanupUnusedInstanceGroups removes nodes from instance groups that are no longer needed
+// This should be called periodically to clean up instance groups
+func (c *Client) CleanupUnusedInstanceGroups(ctx context.Context, activeNodes map[string]string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	// TODO: Implement cleanup logic
+	// This would:
+	// 1. List all shared instance groups (k8s-ig-*)
+	// 2. Get members of each group
+	// 3. Remove members that are not in activeNodes
+	// 4. Delete empty instance groups
+
+	return nil
 }
