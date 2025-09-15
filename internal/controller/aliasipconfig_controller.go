@@ -39,8 +39,8 @@ import (
 // AliasIPConfigReconciler reconciles a AliasIPConfig object
 type AliasIPConfigReconciler struct {
 	client.Client
-	Scheme   *runtime.Scheme
-	GCPUtils *gcp.Utils
+	Scheme    *runtime.Scheme
+	GCPClient *gcp.Client
 }
 
 //+kubebuilder:rbac:groups=network.k8s.io,resources=aliasipconfigs,verbs=get;list;watch;create;update;patch;delete
@@ -94,7 +94,7 @@ func (r *AliasIPConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	// 6. Get the project ID from GCPUtils
-	projectID := r.GCPUtils.ProjectID
+	projectID := r.GCPClient.ProjectID
 	if projectID == "" {
 		logger.Error(fmt.Errorf("project ID not set"), "Project ID is empty")
 		return ctrl.Result{}, fmt.Errorf("project ID not set")
@@ -253,7 +253,7 @@ func (r *AliasIPConfigReconciler) getAllInstanceAliasIPs(ctx context.Context, zo
 		"--zone=" + zone,
 		"--format=json",
 	}
-	output, err := r.GCPUtils.RunGcloudCommand(ctx, args...)
+	output, err := r.GCPClient.RunGcloudCommand(ctx, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to describe instance: %s, output: %s", err, string(output))
 	}
@@ -302,7 +302,7 @@ func (r *AliasIPConfigReconciler) runGcloudCommand(ctx context.Context, zone, in
 		args = append(args, "--aliases", "")
 	}
 	
-	_, err := r.GCPUtils.RunGcloudCommand(ctx, args...)
+	_, err := r.GCPClient.RunGcloudCommand(ctx, args...)
 	return err
 }
 

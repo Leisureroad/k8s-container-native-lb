@@ -231,11 +231,10 @@ func main() {
 
 	// Setup AliasIPConfig controller
 	setupLog.Info("Setting up AliasIPConfig controller")
-	gcpUtils := gcp.NewUtils(gcpProjectID)
 	if err := (&controller.AliasIPConfigReconciler{
-		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		GCPUtils: gcpUtils,
+		Client:    mgr.GetClient(),
+		Scheme:    mgr.GetScheme(),
+		GCPClient: gcpClient,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "AliasIPConfig")
 		os.Exit(1)
