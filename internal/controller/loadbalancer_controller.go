@@ -243,6 +243,7 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 		}
 
 		// Get or create shared instance groups
+		var err error
 		instanceGroups, err = r.GCPClient.GetOrCreateSharedInstanceGroups(ctx, nodeInfos)
 		if err != nil {
 			return nil, fmt.Errorf("failed to ensure shared instance groups: %w", err)
@@ -254,7 +255,6 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 	}
 
 	// Handle backend service - always use Cilium's backend service
-	var backendService *gcp.BackendService
 	var backendServiceName string
 
 	// Determine load balancing scheme
@@ -328,7 +328,6 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 		}
 	}
 
-	backendService = ciliumBS
 	backendServiceName = ciliumBS.Name
 
 	// Find the existing forwarding rule created by Cilium
