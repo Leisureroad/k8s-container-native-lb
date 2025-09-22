@@ -181,12 +181,6 @@ sequenceDiagram
         LBC->>Cilium: Discover existing resources
         Cilium-->>LBC: Backend Service, Forwarding Rule
         LBC->>GCP: Update Backend with Instance Groups
-    else Self Managed
-        LBC->>GCP: Create Health Check
-        LBC->>GCP: Create/Update Instance Groups
-        LBC->>GCP: Create Backend Service
-        LBC->>GCP: Create Forwarding Rule
-        LBC->>GCP: Create Firewall Rules
     end
 
     LBC->>LB: Update Status
