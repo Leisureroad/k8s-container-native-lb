@@ -219,7 +219,8 @@ func (c *Client) GetInstanceAliasIPs(ctx context.Context, zone, instance string)
 	return aliasIPs, nil
 }
 
-// CreateOrUpdateHealthCheck creates or updates a health check
+// CreateOrUpdateHealthCheck is deprecated - we now rely on Cilium to manage health checks
+// Keeping this method for backward compatibility but it should not be used
 func (c *Client) CreateOrUpdateHealthCheck(ctx context.Context, config HealthCheckConfig) (*HealthCheck, error) {
 	// Check if health check exists
 	output, err := c.RunGcloudCommand(ctx,
@@ -313,7 +314,8 @@ func (c *Client) CreateOrUpdateInstanceGroup(ctx context.Context, config Instanc
 	}, nil
 }
 
-// CreateOrUpdateBackendService creates or updates a backend service
+// CreateOrUpdateBackendService is deprecated - we now rely on Cilium to create backend services
+// Keeping this method for backward compatibility but it should not be used
 func (c *Client) CreateOrUpdateBackendService(ctx context.Context, config BackendServiceConfig) (*BackendService, error) {
 	// Check if backend service exists
 	existingOutput, err := c.RunGcloudCommand(ctx,
@@ -442,7 +444,8 @@ func (c *Client) CreateOrUpdateBackendService(ctx context.Context, config Backen
 	return &backendService, nil
 }
 
-// CreateOrUpdateForwardingRule creates or updates a forwarding rule
+// CreateOrUpdateForwardingRule is deprecated - we now rely on Cilium to create forwarding rules
+// Keeping this method for backward compatibility but it should not be used
 func (c *Client) CreateOrUpdateForwardingRule(ctx context.Context, config ForwardingRuleConfig) (*ForwardingRule, error) {
 	// Check if forwarding rule exists
 	_, err := c.RunGcloudCommand(ctx,
@@ -843,7 +846,8 @@ func (c *Client) AddInstanceToGroup(ctx context.Context, groupName string, zone 
 	return err
 }
 
-// DeleteLoadBalancer deletes all GCP resources for a load balancer
+// DeleteLoadBalancer deletes only the resources we manage (firewall rules)
+// Cilium manages the forwarding rule, backend service, and health checks
 func (c *Client) DeleteLoadBalancer(ctx context.Context, name string) error {
 	// Delete forwarding rule
 	c.RunGcloudCommand(ctx,

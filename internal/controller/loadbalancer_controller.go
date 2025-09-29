@@ -100,16 +100,16 @@ func (r *LoadBalancerReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, nil
 	}
 
-	// Check if this LoadBalancer is managed by Cilium
-	isCiliumManaged := false
-	ciliumLBIP := ""
-	if lb.Annotations != nil {
-		if managed, ok := lb.Annotations["loadbalancer.io/cilium-managed"]; ok && managed == "true" {
-			isCiliumManaged = true
-			ciliumLBIP = lb.Annotations["loadbalancer.io/cilium-lb-ip"]
-			log.Info("LoadBalancer is managed by Cilium", "ciliumIP", ciliumLBIP)
-		}
+	// All LoadBalancers must be managed by Cilium
+	if lb.Annotations == nil || lb.Annotations["loadbalancer.io/cilium-managed"] != "true" {
+		err := fmt.Errorf("LoadBalancer must be managed by Cilium (missing or incorrect cilium-managed annotation)")
+		log.Error(err, "Invalid LoadBalancer configuration")
+		r.updateStatus(ctx, lb, "Error", "", err.Error())
+		return ctrl.Result{}, err
 	}
+
+	ciliumLBIP := lb.Annotations["loadbalancer.io/cilium-lb-ip"]
+	log.Info("LoadBalancer is managed by Cilium", "ciliumIP", ciliumLBIP)
 
 	// Get the service
 	service := &corev1.Service{}
@@ -123,22 +123,20 @@ func (r *LoadBalancerReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, err
 	}
 
-	// For Cilium-managed services, ensure the service has an external IP
-	if isCiliumManaged {
-		if len(service.Status.LoadBalancer.Ingress) == 0 {
-			log.Info("Waiting for Cilium to allocate external IP")
-			r.updateStatus(ctx, lb, "Pending", "", "Waiting for Cilium to allocate external IP")
-			return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
-		}
+	// Ensure the service has an external/internal IP allocated by Cilium
+	if len(service.Status.LoadBalancer.Ingress) == 0 {
+		log.Info("Waiting for Cilium to allocate IP")
+		r.updateStatus(ctx, lb, "Pending", "", "Waiting for Cilium to allocate IP")
+		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+	}
 
-		// Update ciliumLBIP if it has changed
-		for _, ingress := range service.Status.LoadBalancer.Ingress {
-			if ingress.IP != "" && ingress.IP != ciliumLBIP {
-				ciliumLBIP = ingress.IP
-				lb.Annotations["loadbalancer.io/cilium-lb-ip"] = ciliumLBIP
-				if err := r.Update(ctx, lb); err != nil {
-					log.Error(err, "Failed to update LoadBalancer annotation with new Cilium IP")
-				}
+	// Update ciliumLBIP if it has changed
+	for _, ingress := range service.Status.LoadBalancer.Ingress {
+		if ingress.IP != "" && ingress.IP != ciliumLBIP {
+			ciliumLBIP = ingress.IP
+			lb.Annotations["loadbalancer.io/cilium-lb-ip"] = ciliumLBIP
+			if err := r.Update(ctx, lb); err != nil {
+				log.Error(err, "Failed to update LoadBalancer annotation with new Cilium IP")
 			}
 		}
 	}
@@ -160,7 +158,7 @@ func (r *LoadBalancerReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 
 	// Reconcile GCP resources
-	result, err := r.reconcileGCPResources(ctx, lb, service, nodes, isCiliumManaged, ciliumLBIP)
+	result, err := r.reconcileGCPResources(ctx, lb, service, nodes, ciliumLBIP)
 	if err != nil {
 		log.Error(err, "Failed to reconcile GCP resources")
 		r.updateStatus(ctx, lb, "Error", "", fmt.Sprintf("GCP reconciliation failed: %v", err))
@@ -174,10 +172,10 @@ func (r *LoadBalancerReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 
 	// Update status with success
-	// For Cilium-managed LBs, use the Cilium-provided IP
-	lbIP := result.PublicIP
-	if isCiliumManaged && ciliumLBIP != "" {
-		lbIP = ciliumLBIP
+	// Always use the Cilium-provided IP
+	lbIP := ciliumLBIP
+	if lbIP == "" && result != nil {
+		lbIP = result.PublicIP
 	}
 
 	// Determine status message based on LB type
@@ -194,68 +192,26 @@ func (r *LoadBalancerReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// updateStatus will handle the actual status update, including retry logic
 	r.updateStatus(ctx, lb, "Ready", lbIP, statusMessage)
 
-	// Update service with public IP annotation (only for non-Cilium managed services)
-	if !isCiliumManaged {
-		if service.Annotations == nil {
-			service.Annotations = make(map[string]string)
-		}
-		service.Annotations["loadbalancer.io/public-ip"] = result.PublicIP
-		if err := r.Update(ctx, service); err != nil {
-			log.Error(err, "Failed to update service annotations")
-			// Don't return error as this is not critical
-		}
-	}
+	// No need to update service annotations as Cilium manages the IP allocation
 
 	// Requeue after 60 seconds to ensure state consistency
 	return ctrl.Result{RequeueAfter: 60 * time.Second}, nil
 }
 
-func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *networkingv1alpha1.LoadBalancer, service *corev1.Service, nodes []corev1.Node, isCiliumManaged bool, ciliumLBIP string) (*gcp.LoadBalancerResult, error) {
+func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *networkingv1alpha1.LoadBalancer, service *corev1.Service, nodes []corev1.Node, ciliumLBIP string) (*gcp.LoadBalancerResult, error) {
 	lbName := fmt.Sprintf("%s-%s", lb.Namespace, lb.Name)
 
 	// Determine if this is an Internal Load Balancer
 	isInternalLB := lb.Spec.LoadBalancerType == "Internal"
 
-	// For Cilium-managed LBs, we modify existing resources rather than create new ones
-	if isCiliumManaged {
-		lbTypeStr := "External"
-		if isInternalLB {
-			lbTypeStr = "Internal"
-		}
-		r.Log.Info("Modifying Cilium-managed LoadBalancer resources",
-			"loadbalancer", lbName,
-			"ciliumIP", ciliumLBIP,
-			"type", lbTypeStr)
-
-		// In this mode, we assume Cilium has already created the basic LB infrastructure
-		// We only need to ensure additional configurations are applied (firewall rules, tags, etc.)
+	lbTypeStr := "External"
+	if isInternalLB {
+		lbTypeStr = "Internal"
 	}
-
-	// Set default health check values if not specified
-	healthCheck := lb.Spec.HealthCheck
-	if healthCheck.IntervalSeconds == 0 {
-		healthCheck.IntervalSeconds = 10
-	}
-	if healthCheck.TimeoutSeconds == 0 {
-		healthCheck.TimeoutSeconds = 5
-	}
-
-	// Create health check only for non-Cilium managed resources
-	var hc *gcp.HealthCheck
-	var err error
-	if !isCiliumManaged {
-		// Create or update health check
-		hc, err = r.GCPClient.CreateOrUpdateHealthCheck(ctx, gcp.HealthCheckConfig{
-			Name:     fmt.Sprintf("%s-health-check", lbName),
-			Port:     healthCheck.Port,
-			Region:   lb.Spec.Region,
-			Interval: healthCheck.IntervalSeconds,
-			Timeout:  healthCheck.TimeoutSeconds,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("failed to create health check: %w", err)
-		}
-	}
+	r.Log.Info("Modifying Cilium-managed LoadBalancer resources",
+		"loadbalancer", lbName,
+		"ciliumIP", ciliumLBIP,
+		"type", lbTypeStr)
 
 	// Create or update shared instance groups
 	// Nodes are grouped by zone and share instance groups across services
@@ -287,6 +243,7 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 		}
 
 		// Get or create shared instance groups
+		var err error
 		instanceGroups, err = r.GCPClient.GetOrCreateSharedInstanceGroups(ctx, nodeInfos)
 		if err != nil {
 			return nil, fmt.Errorf("failed to ensure shared instance groups: %w", err)
@@ -297,8 +254,7 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 		r.GCPClient.RegisterServiceUsage(serviceKey, instanceGroups)
 	}
 
-	// Handle backend service differently for Cilium-managed LBs
-	var backendService *gcp.BackendService
+	// Handle backend service - always use Cilium's backend service
 	var backendServiceName string
 
 	// Determine load balancing scheme
@@ -307,172 +263,105 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 		loadBalancingScheme = "INTERNAL"
 	}
 
-	// Check if we should use Cilium's backend service
-	useCiliumBackend := false
-	if isCiliumManaged {
-		// For Cilium-managed LoadBalancers, try to find and use Cilium's backend service
-		r.Log.Info("Finding Cilium-created backend service",
-			"service", service.Name,
-			"namespace", service.Namespace,
-			"type", loadBalancingScheme,
-			"lbDeletionTimestamp", lb.DeletionTimestamp,
-			"serviceDeletionTimestamp", service.DeletionTimestamp,
-			"serviceType", service.Spec.Type)
+	// For Cilium-managed LoadBalancers, find and use Cilium's backend service
+	r.Log.Info("Finding Cilium-created backend service",
+		"service", service.Name,
+		"namespace", service.Namespace,
+		"type", loadBalancingScheme,
+		"lbDeletionTimestamp", lb.DeletionTimestamp,
+		"serviceDeletionTimestamp", service.DeletionTimestamp,
+		"serviceType", service.Spec.Type)
 
-		ciliumBS, findErr := r.GCPClient.FindCiliumBackendService(ctx, service.Name, service.Namespace, lb.Spec.Region)
-		if findErr != nil {
-			if isInternalLB {
-				// Check if the LoadBalancer or Service is being deleted
+	ciliumBS, findErr := r.GCPClient.FindCiliumBackendService(ctx, service.Name, service.Namespace, lb.Spec.Region)
+	if findErr != nil {
+		// Check if the LoadBalancer or Service is being deleted
+		if lb.DeletionTimestamp != nil || service.DeletionTimestamp != nil {
+			// During deletion, the backend service might already be gone
+			r.Log.Info("Cilium backend service not found during deletion, skipping",
+				"service", service.Name,
+				"namespace", service.Namespace)
+			return nil, nil
+		}
+
+		// Also check if the service no longer has LoadBalancer type (being deleted/modified)
+		if service.Spec.Type != corev1.ServiceTypeLoadBalancer {
+			r.Log.Info("Service is no longer LoadBalancer type, skipping",
+				"service", service.Name,
+				"namespace", service.Namespace,
+				"type", service.Spec.Type)
+			return nil, nil
+		}
+
+		// This is a critical error - we must use Cilium's backend service
+		return nil, fmt.Errorf("failed to find Cilium backend service: %w", findErr)
+	}
+
+	r.Log.Info("Found Cilium backend service", "backendService", ciliumBS.Name)
+
+	// Update the Cilium backend service with our instance groups
+	if len(instanceGroups) > 0 {
+		r.Log.Info("Adding instance groups to Cilium backend service",
+			"backendService", ciliumBS.Name,
+			"instanceGroups", instanceGroups)
+
+		updateErr := r.GCPClient.UpdateBackendServiceBackends(ctx, ciliumBS.Name, lb.Spec.Region, instanceGroups, lb.Spec.Zone)
+		if updateErr != nil {
+			// Check if this is a "not found" error
+			if strings.Contains(updateErr.Error(), "was not found") {
 				if lb.DeletionTimestamp != nil || service.DeletionTimestamp != nil {
-					// During deletion, the backend service might already be gone
-					r.Log.Info("Cilium backend service not found during deletion, skipping",
+					r.Log.Info("Cilium backend service was deleted during update (deletion in progress), skipping",
+						"backendService", ciliumBS.Name,
 						"service", service.Name,
 						"namespace", service.Namespace)
 					return nil, nil
 				}
-				
-				// Also check if the service no longer has LoadBalancer type (being deleted/modified)
-				if service.Spec.Type != corev1.ServiceTypeLoadBalancer {
-					r.Log.Info("Service is no longer LoadBalancer type, skipping",
-						"service", service.Name,
-						"namespace", service.Namespace,
-						"type", service.Spec.Type)
-					return nil, nil
-				}
-				
-				// For ILB, this is a critical error - we must use Cilium's backend service
-				return nil, fmt.Errorf("failed to find Cilium backend service for ILB: %w", findErr)
-			}
-			// For External LB, we can create our own backend service
-			r.Log.Info("Cilium backend service not found for External LB, will create our own",
-				"service", service.Name,
-				"namespace", service.Namespace)
-			useCiliumBackend = false
-		} else {
-			r.Log.Info("Found Cilium backend service", "backendService", ciliumBS.Name)
-
-			// Update the Cilium backend service with our instance groups
-			if len(instanceGroups) > 0 {
-				r.Log.Info("Adding instance groups to Cilium backend service",
+				// Even if not marked for deletion, the backend service might have been deleted by Cilium
+				r.Log.Info("Cilium backend service was deleted during update, will retry",
 					"backendService", ciliumBS.Name,
-					"instanceGroups", instanceGroups)
-
-				updateErr := r.GCPClient.UpdateBackendServiceBackends(ctx, ciliumBS.Name, lb.Spec.Region, instanceGroups, lb.Spec.Zone)
-				if updateErr != nil {
-					// Check if this is a "not found" error
-					if strings.Contains(updateErr.Error(), "was not found") {
-						if lb.DeletionTimestamp != nil || service.DeletionTimestamp != nil {
-							r.Log.Info("Cilium backend service was deleted during update (deletion in progress), skipping",
-								"backendService", ciliumBS.Name,
-								"service", service.Name,
-								"namespace", service.Namespace)
-							return nil, nil
-						}
-						// Even if not marked for deletion, the backend service might have been deleted by Cilium
-						r.Log.Info("Cilium backend service was deleted during update, will retry",
-							"backendService", ciliumBS.Name,
-							"service", service.Name,
-							"namespace", service.Namespace,
-							"error", updateErr)
-						// Return error to retry later
-						return nil, fmt.Errorf("Cilium backend service no longer exists: %w", updateErr)
-					}
-					return nil, fmt.Errorf("failed to update Cilium backend service with instance groups: %w", updateErr)
-				}
+					"service", service.Name,
+					"namespace", service.Namespace,
+					"error", updateErr)
+				// Return error to retry later
+				return nil, fmt.Errorf("Cilium backend service no longer exists: %w", updateErr)
 			}
-
-			backendService = ciliumBS
-			backendServiceName = ciliumBS.Name
-			useCiliumBackend = true
+			return nil, fmt.Errorf("failed to update Cilium backend service with instance groups: %w", updateErr)
 		}
 	}
 
-	// Create our own backend service only if not using Cilium's
-	if !useCiliumBackend {
-		// For non-Cilium managed LBs, create our own backend service
-		// Health check is required for non-Cilium managed resources
-		if hc == nil {
-			return nil, fmt.Errorf("health check is required for non-Cilium managed backend service")
-		}
-		var bsErr error
-		backendService, bsErr = r.GCPClient.CreateOrUpdateBackendService(ctx, gcp.BackendServiceConfig{
-			Name:                fmt.Sprintf("%s-backend", lbName),
-			Region:              lb.Spec.Region,
-			HealthCheck:         hc.SelfLink,
-			InstanceGroups:      instanceGroups,
-			Protocol:            "TCP",
-			Zone:                lb.Spec.Zone,
-			LoadBalancingScheme: loadBalancingScheme,
-		})
-		if bsErr != nil {
-			return nil, fmt.Errorf("failed to create backend service: %w", bsErr)
-		}
-		backendServiceName = backendService.Name
-	}
+	backendServiceName = ciliumBS.Name
 
-	// Create or update forwarding rule
+	// Find the existing forwarding rule created by Cilium
 	var forwardingRule *gcp.ForwardingRule
 	var forwardingRuleName string
 
-	if !isCiliumManaged {
-		// Only create forwarding rule for non-Cilium managed LBs
-		ports := []string{}
-		for _, port := range lb.Spec.Ports {
-			ports = append(ports, fmt.Sprintf("%d", port.Port))
-		}
+	r.Log.Info("Finding Cilium-created forwarding rule",
+		"service", service.Name,
+		"namespace", service.Namespace)
 
-		// Configure forwarding rule based on load balancer type
-		frConfig := gcp.ForwardingRuleConfig{
-			Name:                fmt.Sprintf("%s-forwarding-rule", lbName),
-			Region:              lb.Spec.Region,
-			BackendService:      backendService.SelfLink,
-			Ports:               ports,
-			LoadBalancingScheme: loadBalancingScheme,
-			Network:             lb.Spec.Network,
-		}
-
-		// For Internal LB, add subnetwork configuration
-		if isInternalLB && lb.Spec.Subnetwork != "" {
-			frConfig.Subnetwork = lb.Spec.Subnetwork
-		}
-
-		var frErr error
-		forwardingRule, frErr = r.GCPClient.CreateOrUpdateForwardingRule(ctx, frConfig)
-		if frErr != nil {
-			return nil, fmt.Errorf("failed to create forwarding rule: %w", frErr)
+	ciliumFR, frErr := r.GCPClient.FindCiliumForwardingRule(ctx, service.Name, service.Namespace, lb.Spec.Region)
+	if frErr != nil {
+		r.Log.Info("Cilium forwarding rule not found, using IP for status only",
+			"service", service.Name,
+			"namespace", service.Namespace,
+			"error", frErr)
+		// If we can't find the forwarding rule, create a dummy object for status reporting
+		forwardingRule = &gcp.ForwardingRule{
+			Name:      fmt.Sprintf("%s-cilium-forwarding-rule", lbName),
+			IPAddress: ciliumLBIP,
 		}
 		forwardingRuleName = forwardingRule.Name
 	} else {
-		// For Cilium-managed LBs, find the existing forwarding rule created by Cilium
-		r.Log.Info("Finding Cilium-created forwarding rule",
-			"service", service.Name,
-			"namespace", service.Namespace)
+		r.Log.Info("Found Cilium forwarding rule",
+			"forwardingRule", ciliumFR.Name,
+			"backendService", ciliumFR.BackendService)
 
-		ciliumFR, frErr := r.GCPClient.FindCiliumForwardingRule(ctx, service.Name, service.Namespace, lb.Spec.Region)
-		if frErr != nil {
-			r.Log.Info("Cilium forwarding rule not found, using IP for status only",
-				"service", service.Name,
-				"namespace", service.Namespace,
-				"error", frErr)
-			// If we can't find the forwarding rule, create a dummy object for status reporting
-			forwardingRule = &gcp.ForwardingRule{
-				Name:      fmt.Sprintf("%s-cilium-forwarding-rule", lbName),
-				IPAddress: ciliumLBIP,
-			}
-			forwardingRuleName = forwardingRule.Name
-		} else {
-			r.Log.Info("Found Cilium forwarding rule",
-				"forwardingRule", ciliumFR.Name,
-				"backendService", ciliumFR.BackendService)
+		// Use the found Cilium forwarding rule
+		forwardingRule = ciliumFR
+		forwardingRuleName = ciliumFR.Name
 
-			// Use the found Cilium forwarding rule
-			forwardingRule = ciliumFR
-			forwardingRuleName = ciliumFR.Name
-
-			// Important: The Cilium forwarding rule should already be pointing to the Cilium backend service
-			// We've already updated that backend service with our instance groups above
-			// So no additional action is needed here
-		}
+		// Important: The Cilium forwarding rule should already be pointing to the Cilium backend service
+		// We've already updated that backend service with our instance groups above
+		// So no additional action is needed here
 	}
 
 	// Create firewall rules (not needed for ILB as traffic is already within VPC)
@@ -522,10 +411,10 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 		}
 	}
 
-	// Return result with appropriate IP based on management type
-	publicIP := forwardingRule.IPAddress
-	if isCiliumManaged && ciliumLBIP != "" {
-		publicIP = ciliumLBIP
+	// Return result with Cilium-provided IP
+	publicIP := ciliumLBIP
+	if publicIP == "" && forwardingRule != nil {
+		publicIP = forwardingRule.IPAddress
 	}
 
 	return &gcp.LoadBalancerResult{
