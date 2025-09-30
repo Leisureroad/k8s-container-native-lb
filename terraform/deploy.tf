@@ -15,6 +15,8 @@ resource "google_compute_instance" "master" {
     enable_secure_boot = true
   }
 
+  tags = ["kub-m"]
+
   network_interface {
     subnetwork = google_compute_subnetwork.k8s_subnet.id
     network_ip = cidrhost(var.vpc_cidr_range, 10)
@@ -78,6 +80,8 @@ resource "google_compute_instance_template" "worker_template" {
   shielded_instance_config {
     enable_secure_boot = true
   }
+
+  tags = ["kub-n"]
 
   metadata = {
     startup-script = file("${path.module}/worker-startup.sh")
