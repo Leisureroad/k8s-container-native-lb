@@ -128,6 +128,45 @@ func ParseProviderID(providerID string) (zone, instance string, err error) {
 	return zone, instance, nil
 }
 
+// cleanJSONOutput removes warning messages and extracts valid JSON from gcloud output
+func cleanJSONOutput(output string) string {
+	output = strings.TrimSpace(output)
+
+	// Handle empty output
+	if output == "" || output == "[]" {
+		return output
+	}
+
+	// Find the start of JSON array or object
+	jsonArrayStart := strings.Index(output, "[")
+	jsonObjectStart := strings.Index(output, "{")
+
+	jsonStart := -1
+	if jsonArrayStart >= 0 && (jsonObjectStart == -1 || jsonArrayStart < jsonObjectStart) {
+		jsonStart = jsonArrayStart
+	} else if jsonObjectStart >= 0 {
+		jsonStart = jsonObjectStart
+	}
+
+	if jsonStart > 0 {
+		output = output[jsonStart:]
+	}
+
+	// Trim any trailing non-JSON content
+	if strings.HasPrefix(output, "[") {
+		if jsonEnd := strings.LastIndex(output, "]"); jsonEnd > 0 {
+			output = output[:jsonEnd+1]
+		}
+	} else if strings.HasPrefix(output, "{") {
+		// For single object responses
+		if jsonEnd := strings.LastIndex(output, "}"); jsonEnd > 0 {
+			output = output[:jsonEnd+1]
+		}
+	}
+
+	return output
+}
+
 // GetProjectID retrieves the GCP project ID
 // It first checks the GCP_PROJECT_ID environment variable,
 // then attempts to get it from the GCE metadata server
@@ -136,7 +175,7 @@ func GetProjectID() (string, error) {
 	if projectID := os.Getenv("GCP_PROJECT_ID"); projectID != "" {
 		return projectID, nil
 	}
-	
+
 	// Fall back to metadata server
 	return getProjectIDFromMetadata()
 }
@@ -590,30 +629,10 @@ func (c *Client) ListBackendServices(ctx context.Context, region string) ([]*Bac
 		return nil, err
 	}
 
-	// Handle empty output or non-JSON responses
-	output = strings.TrimSpace(output)
+	// Clean output to handle warnings or non-JSON prefixes
+	output = cleanJSONOutput(output)
 	if output == "" || output == "[]" {
 		return []*BackendService{}, nil
-	}
-	
-	// Check if the output starts with a warning or error message
-	if !strings.HasPrefix(output, "[") && !strings.HasPrefix(output, "{") {
-		// If output contains warning messages, try to extract JSON part
-		lines := strings.Split(output, "\n")
-		for i, line := range lines {
-			line = strings.TrimSpace(line)
-			if strings.HasPrefix(line, "[") || strings.HasPrefix(line, "{") {
-				// Found the start of JSON, use the rest
-				output = strings.Join(lines[i:], "\n")
-				break
-			}
-		}
-		
-		// If still no JSON found, return empty list
-		if !strings.HasPrefix(output, "[") && !strings.HasPrefix(output, "{") {
-			// During deletion, it's normal to have no backend services
-			return []*BackendService{}, nil
-		}
 	}
 
 	var backendServices []*BackendService
@@ -684,30 +703,10 @@ func (c *Client) ListForwardingRules(ctx context.Context, region string) ([]*For
 		return nil, err
 	}
 
-	// Handle empty output or non-JSON responses
-	output = strings.TrimSpace(output)
+	// Clean output to handle warnings or non-JSON prefixes
+	output = cleanJSONOutput(output)
 	if output == "" || output == "[]" {
 		return []*ForwardingRule{}, nil
-	}
-	
-	// Check if the output starts with a warning or error message
-	if !strings.HasPrefix(output, "[") && !strings.HasPrefix(output, "{") {
-		// If output contains warning messages, try to extract JSON part
-		lines := strings.Split(output, "\n")
-		for i, line := range lines {
-			line = strings.TrimSpace(line)
-			if strings.HasPrefix(line, "[") || strings.HasPrefix(line, "{") {
-				// Found the start of JSON, use the rest
-				output = strings.Join(lines[i:], "\n")
-				break
-			}
-		}
-		
-		// If still no JSON found, return empty list
-		if !strings.HasPrefix(output, "[") && !strings.HasPrefix(output, "{") {
-			// During deletion, it's normal to have no forwarding rules
-			return []*ForwardingRule{}, nil
-		}
 	}
 
 	var forwardingRules []*ForwardingRule
@@ -970,8 +969,8 @@ func (c *Client) GetInstanceManagedInstanceGroup(ctx context.Context, instanceNa
 		return "", fmt.Errorf("failed to list managed instance groups: %w", err)
 	}
 
-	// Handle empty output
-	output = strings.TrimSpace(output)
+	// Clean output to handle warnings or non-JSON prefixes
+	output = cleanJSONOutput(output)
 	if output == "" || output == "[]" {
 		return "", nil
 	}
@@ -983,6 +982,10 @@ func (c *Client) GetInstanceManagedInstanceGroup(ctx context.Context, instanceNa
 		SelfLink string `json:"selfLink"`
 	}
 	if err := json.Unmarshal([]byte(output), &migs); err != nil {
+		// If still failing, it might be empty or no MIGs exist
+		if strings.Contains(output, "Listed 0 items") {
+			return "", nil
+		}
 		return "", fmt.Errorf("failed to parse managed instance groups: %w", err)
 	}
 
