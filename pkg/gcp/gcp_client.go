@@ -961,42 +961,115 @@ func (c *Client) DeleteLoadBalancer(ctx context.Context, name string) error {
 func (c *Client) GetInstanceManagedInstanceGroup(ctx context.Context, instanceName string, zone string) (string, error) {
 	fmt.Printf("[DEBUG] Checking MIG membership for instance %s in zone %s\n", instanceName, zone)
 
-	// First, try a more direct approach - use gcloud to get the instance's managed instance group
-	// This is more reliable than parsing metadata
+	// First, check what instance groups exist for this instance
+	// Use describe to get more detailed info
 	output, err := c.RunGcloudCommand(ctx,
-		"compute", "instances", "list",
-		"--filter", fmt.Sprintf("name=%s AND zone:%s", instanceName, zone),
-		"--format", "value(instance_group)",
+		"compute", "instances", "describe", instanceName,
+		"--zone", zone,
+		"--format", "json",
 	)
 	if err == nil && output != "" {
-		igName := strings.TrimSpace(output)
-		if igName != "" {
-			fmt.Printf("[DEBUG] Instance %s belongs to instance group: %s\n", instanceName, igName)
-			// Check if this is a managed instance group
-			// Try zonal first
-			_, err := c.RunGcloudCommand(ctx,
-				"compute", "instance-groups", "managed", "describe", igName,
-				"--zone", zone,
-				"--format", "value(name)",
-			)
-			if err == nil {
-				fmt.Printf("[DEBUG] Confirmed %s is a zonal managed instance group\n", igName)
-				return igName, nil
-			}
+		output = cleanJSONOutput(output)
+		var instance struct {
+			Name      string `json:"name"`
+			SelfLink  string `json:"selfLink"`
+			Metadata  struct {
+				Items []struct {
+					Key   string `json:"key"`
+					Value string `json:"value"`
+				} `json:"items"`
+			} `json:"metadata"`
+		}
 
-			// Try regional
-			region := zone[:strings.LastIndex(zone, "-")]
-			_, err = c.RunGcloudCommand(ctx,
-				"compute", "instance-groups", "managed", "describe", igName,
-				"--region", region,
-				"--format", "value(name)",
-			)
-			if err == nil {
-				fmt.Printf("[DEBUG] Confirmed %s is a regional managed instance group\n", igName)
-				return igName, nil
+		if err := json.Unmarshal([]byte(output), &instance); err == nil {
+			// Check metadata for created-by
+			for _, item := range instance.Metadata.Items {
+				if item.Key == "created-by" {
+					fmt.Printf("[DEBUG] Instance created-by metadata: %s\n", item.Value)
+					if strings.Contains(item.Value, "/instanceGroupManagers/") {
+						parts := strings.Split(item.Value, "/")
+						for i, part := range parts {
+							if part == "instanceGroupManagers" && i+1 < len(parts) {
+								migName := parts[i+1]
+								fmt.Printf("[DEBUG] Instance belongs to MIG: %s (from metadata)\n", migName)
+								return migName, nil
+							}
+						}
+					}
+				}
 			}
+		}
+	}
 
-			fmt.Printf("[DEBUG] Instance group %s is not a managed instance group\n", igName)
+	// Alternative method: List all instance groups and check membership
+	// This is more reliable for instances that might not have metadata
+	fmt.Printf("[DEBUG] Checking instance groups for instance %s\n", instanceName)
+
+	// List all instance groups (both managed and unmanaged) in the zone
+	output, err = c.RunGcloudCommand(ctx,
+		"compute", "instance-groups", "list",
+		"--zones", zone,
+		"--format", "json",
+	)
+	if err == nil && output != "" {
+		output = cleanJSONOutput(output)
+		var groups []struct {
+			Name string `json:"name"`
+			Zone string `json:"zone"`
+		}
+
+		if err := json.Unmarshal([]byte(output), &groups); err == nil {
+			fmt.Printf("[DEBUG] Found %d instance groups in zone %s\n", len(groups), zone)
+
+			// Check each instance group
+			for _, group := range groups {
+				// Check if instance is in this group
+				memberOutput, err := c.RunGcloudCommand(ctx,
+					"compute", "instance-groups", "list-instances", group.Name,
+					"--zone", zone,
+					"--format", "value(instance)",
+				)
+				if err == nil {
+					instances := strings.Split(strings.TrimSpace(memberOutput), "\n")
+					for _, inst := range instances {
+						if inst == "" {
+							continue
+						}
+						// Extract instance name from URL if needed
+						instName := inst
+						if strings.Contains(inst, "/") {
+							parts := strings.Split(inst, "/")
+							instName = parts[len(parts)-1]
+						}
+						if instName == instanceName {
+							fmt.Printf("[DEBUG] Found instance %s in instance group %s\n", instanceName, group.Name)
+
+							// Now check if this is a managed instance group
+							_, err := c.RunGcloudCommand(ctx,
+								"compute", "instance-groups", "managed", "describe", group.Name,
+								"--zone", zone,
+								"--format", "value(name)",
+							)
+							if err == nil {
+								fmt.Printf("[DEBUG] Confirmed %s is a managed instance group\n", group.Name)
+								return group.Name, nil
+							}
+
+							// Try regional
+							region := zone[:strings.LastIndex(zone, "-")]
+							_, err = c.RunGcloudCommand(ctx,
+								"compute", "instance-groups", "managed", "describe", group.Name,
+								"--region", region,
+								"--format", "value(name)",
+							)
+							if err == nil {
+								fmt.Printf("[DEBUG] Confirmed %s is a regional managed instance group\n", group.Name)
+								return group.Name, nil
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 
@@ -1159,9 +1232,11 @@ func (c *Client) GetOrCreateSharedInstanceGroups(ctx context.Context, nodes []No
 	}
 
 	// Create or update shared unmanaged instance groups for remaining nodes
+	fmt.Printf("[DEBUG] Creating unmanaged instance groups for %d zones\n", len(unmanagedNodesByZone))
 	for zone, nodeNames := range unmanagedNodesByZone {
 		// Use a consistent naming pattern for shared instance groups
 		igName := fmt.Sprintf("k8s-ig-%s", zone)
+		fmt.Printf("[DEBUG] Creating/updating unmanaged IG %s with %d nodes\n", igName, len(nodeNames))
 
 		// Get existing instance group or create new one
 		ig, err := c.ensureSharedInstanceGroup(ctx, igName, zone, nodeNames)
@@ -1177,6 +1252,7 @@ func (c *Client) GetOrCreateSharedInstanceGroups(ctx context.Context, nodes []No
 		}
 	}
 
+	fmt.Printf("[DEBUG] Final result: %d instance groups (MIGs + unmanaged)\n", len(instanceGroups))
 	return instanceGroups, nil
 }
 
