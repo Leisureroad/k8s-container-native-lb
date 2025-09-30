@@ -217,20 +217,33 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 	// Nodes are grouped by zone and share instance groups across services
 	instanceGroups := []string{}
 	if len(nodes) > 0 {
-		// Convert nodes to NodeInfo with zone information
+		// Convert nodes to NodeInfo with zone information and check for MIG membership
 		nodeInfos := make([]gcp.NodeInfo, 0, len(nodes))
 		for _, node := range nodes {
-			// Parse zone from provider ID
+			// Parse zone and instance name from provider ID
 			if node.Spec.ProviderID != "" {
-				zone, _, err := gcp.ParseProviderID(node.Spec.ProviderID)
+				zone, instanceName, err := gcp.ParseProviderID(node.Spec.ProviderID)
 				if err != nil {
 					r.Log.Error(err, "Failed to parse provider ID for node", "node", node.Name, "providerID", node.Spec.ProviderID)
 					// Skip this node if we can't determine its zone
 					continue
 				}
+
+				// Check if this instance belongs to a managed instance group
+				migName, err := r.GCPClient.GetInstanceManagedInstanceGroup(ctx, instanceName, zone)
+				if err != nil {
+					r.Log.Error(err, "Failed to check MIG membership for instance", "instance", instanceName, "zone", zone)
+					// Continue without MIG info if check fails
+				}
+
+				if migName != "" {
+					r.Log.Info("Instance belongs to managed instance group", "instance", instanceName, "mig", migName)
+				}
+
 				nodeInfos = append(nodeInfos, gcp.NodeInfo{
-					Name: node.Name,
-					Zone: zone,
+					Name:                 node.Name,
+					Zone:                 zone,
+					ManagedInstanceGroup: migName,
 				})
 			} else {
 				// If no provider ID, try to use the LoadBalancer's zone as fallback
@@ -238,11 +251,12 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 				nodeInfos = append(nodeInfos, gcp.NodeInfo{
 					Name: node.Name,
 					Zone: lb.Spec.Zone,
+					// No MIG info available without provider ID
 				})
 			}
 		}
 
-		// Get or create shared instance groups
+		// Get or create shared instance groups (will use MIGs where available)
 		var err error
 		instanceGroups, err = r.GCPClient.GetOrCreateSharedInstanceGroups(ctx, nodeInfos)
 		if err != nil {

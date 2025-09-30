@@ -771,6 +771,34 @@ func (c *Client) UpdateBackendServiceBackends(ctx context.Context, backendServic
 	// Add only new instance groups that don't exist yet
 	for _, ig := range instanceGroups {
 		if !existingBackendsMap[ig] {
+			// Determine if this is a managed or unmanaged instance group
+			// Managed instance groups don't follow the k8s-ig-* pattern
+			isManagedIG := !strings.HasPrefix(ig, "k8s-ig-")
+
+			// For managed instance groups, we need to determine the zone from the MIG itself
+			if isManagedIG {
+				// First try to get it as a zonal MIG
+				migOutput, migErr := c.RunGcloudCommand(ctx,
+					"compute", "instance-groups", "managed", "list",
+					"--filter", fmt.Sprintf("name=%s", ig),
+					"--format", "value(zone)",
+				)
+				if migErr == nil && migOutput != "" {
+					// Extract zone from the output (it's a URL like: .../zones/us-central1-a)
+					migZone := strings.TrimSpace(migOutput)
+					if strings.Contains(migZone, "/") {
+						parts := strings.Split(migZone, "/")
+						migZone = parts[len(parts)-1]
+					}
+					zone = migZone
+				} else {
+					// If not found as zonal, it might be a regional MIG
+					// For regional MIGs, we can't add them directly to backend services
+					// Skip this MIG
+					continue
+				}
+			}
+
 			_, err = c.RunGcloudCommand(ctx,
 				"compute", "backend-services", "add-backend", backendServiceName,
 				"--instance-group", ig,
@@ -929,6 +957,69 @@ func (c *Client) DeleteLoadBalancer(ctx context.Context, name string) error {
 	return nil
 }
 
+// GetInstanceManagedInstanceGroup checks if an instance belongs to a managed instance group
+// Returns the managed instance group name if found, empty string otherwise
+func (c *Client) GetInstanceManagedInstanceGroup(ctx context.Context, instanceName string, zone string) (string, error) {
+	// List all managed instance groups in the zone
+	output, err := c.RunGcloudCommand(ctx,
+		"compute", "instance-groups", "managed", "list",
+		"--zones", zone,
+		"--format", "json",
+	)
+	if err != nil {
+		return "", fmt.Errorf("failed to list managed instance groups: %w", err)
+	}
+
+	// Handle empty output
+	output = strings.TrimSpace(output)
+	if output == "" || output == "[]" {
+		return "", nil
+	}
+
+	// Parse the MIG list
+	var migs []struct {
+		Name     string `json:"name"`
+		Zone     string `json:"zone"`
+		SelfLink string `json:"selfLink"`
+	}
+	if err := json.Unmarshal([]byte(output), &migs); err != nil {
+		return "", fmt.Errorf("failed to parse managed instance groups: %w", err)
+	}
+
+	// Check each MIG to see if it contains our instance
+	for _, mig := range migs {
+		// List instances in this MIG
+		instancesOutput, err := c.RunGcloudCommand(ctx,
+			"compute", "instance-groups", "managed", "list-instances", mig.Name,
+			"--zone", zone,
+			"--format", "value(instance)",
+		)
+		if err != nil {
+			// Skip this MIG if we can't list its instances
+			continue
+		}
+
+		// Check if our instance is in this MIG
+		instances := strings.Split(strings.TrimSpace(instancesOutput), "\n")
+		for _, inst := range instances {
+			if inst == "" {
+				continue
+			}
+			// Extract instance name from URL if needed
+			instName := inst
+			if strings.Contains(inst, "/") {
+				parts := strings.Split(inst, "/")
+				instName = parts[len(parts)-1]
+			}
+			if instName == instanceName {
+				return mig.Name, nil
+			}
+		}
+	}
+
+	return "", nil
+}
+
 // GetNodeNetwork gets the VPC network that a node (instance) belongs to
 func (c *Client) GetNodeNetwork(ctx context.Context, nodeName string, zone string) (string, error) {
 	// Get instance details to find its network interface
@@ -967,27 +1058,41 @@ func (c *Client) GetOrCreateSharedInstanceGroups(ctx context.Context, nodes []No
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	// Group nodes by zone
-	nodesByZone := make(map[string][]string)
+	// Separate nodes into managed and unmanaged groups
+	managedIGs := make(map[string]bool)
+	unmanagedNodesByZone := make(map[string][]string)
+
 	for _, node := range nodes {
-		nodesByZone[node.Zone] = append(nodesByZone[node.Zone], node.Name)
+		if node.ManagedInstanceGroup != "" {
+			// Node belongs to a managed instance group
+			managedIGs[node.ManagedInstanceGroup] = true
+			c.nodeToInstanceGroup[node.Name] = node.ManagedInstanceGroup
+		} else {
+			// Node needs to be added to an unmanaged instance group
+			unmanagedNodesByZone[node.Zone] = append(unmanagedNodesByZone[node.Zone], node.Name)
+		}
 	}
 
 	var instanceGroups []string
-	
-	// Create or update shared instance group for each zone
-	for zone, nodeNames := range nodesByZone {
+
+	// Add all managed instance groups to the result
+	for migName := range managedIGs {
+		instanceGroups = append(instanceGroups, migName)
+	}
+
+	// Create or update shared unmanaged instance groups for remaining nodes
+	for zone, nodeNames := range unmanagedNodesByZone {
 		// Use a consistent naming pattern for shared instance groups
 		igName := fmt.Sprintf("k8s-ig-%s", zone)
-		
+
 		// Get existing instance group or create new one
 		ig, err := c.ensureSharedInstanceGroup(ctx, igName, zone, nodeNames)
 		if err != nil {
 			return nil, fmt.Errorf("failed to ensure shared instance group for zone %s: %w", zone, err)
 		}
-		
+
 		instanceGroups = append(instanceGroups, ig.Name)
-		
+
 		// Update tracking
 		for _, nodeName := range nodeNames {
 			c.nodeToInstanceGroup[nodeName] = igName

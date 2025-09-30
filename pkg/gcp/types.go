@@ -193,4 +193,5 @@ type FirewallLogConfig struct {
 type NodeInfo struct {
 	Name string
 	Zone string
+	ManagedInstanceGroup string // Name of the managed instance group if the node belongs to one
 }
