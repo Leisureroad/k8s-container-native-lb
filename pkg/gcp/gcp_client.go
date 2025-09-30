@@ -959,8 +959,50 @@ func (c *Client) DeleteLoadBalancer(ctx context.Context, name string) error {
 // GetInstanceManagedInstanceGroup checks if an instance belongs to a managed instance group
 // Returns the managed instance group name if found, empty string otherwise
 func (c *Client) GetInstanceManagedInstanceGroup(ctx context.Context, instanceName string, zone string) (string, error) {
-	// List all managed instance groups in the zone
+	fmt.Printf("[DEBUG] Checking MIG membership for instance %s in zone %s\n", instanceName, zone)
+
+	// First, try a more direct approach - use gcloud to get the instance's managed instance group
+	// This is more reliable than parsing metadata
 	output, err := c.RunGcloudCommand(ctx,
+		"compute", "instances", "list",
+		"--filter", fmt.Sprintf("name=%s AND zone:%s", instanceName, zone),
+		"--format", "value(instance_group)",
+	)
+	if err == nil && output != "" {
+		igName := strings.TrimSpace(output)
+		if igName != "" {
+			fmt.Printf("[DEBUG] Instance %s belongs to instance group: %s\n", instanceName, igName)
+			// Check if this is a managed instance group
+			// Try zonal first
+			_, err := c.RunGcloudCommand(ctx,
+				"compute", "instance-groups", "managed", "describe", igName,
+				"--zone", zone,
+				"--format", "value(name)",
+			)
+			if err == nil {
+				fmt.Printf("[DEBUG] Confirmed %s is a zonal managed instance group\n", igName)
+				return igName, nil
+			}
+
+			// Try regional
+			region := zone[:strings.LastIndex(zone, "-")]
+			_, err = c.RunGcloudCommand(ctx,
+				"compute", "instance-groups", "managed", "describe", igName,
+				"--region", region,
+				"--format", "value(name)",
+			)
+			if err == nil {
+				fmt.Printf("[DEBUG] Confirmed %s is a regional managed instance group\n", igName)
+				return igName, nil
+			}
+
+			fmt.Printf("[DEBUG] Instance group %s is not a managed instance group\n", igName)
+		}
+	}
+
+	// Fallback to listing MIGs if metadata approach doesn't work
+	// List all managed instance groups in the zone
+	output, err = c.RunGcloudCommand(ctx,
 		"compute", "instance-groups", "managed", "list",
 		"--zones", zone,
 		"--format", "json",
@@ -972,7 +1014,26 @@ func (c *Client) GetInstanceManagedInstanceGroup(ctx context.Context, instanceNa
 	// Clean output to handle warnings or non-JSON prefixes
 	output = cleanJSONOutput(output)
 	if output == "" || output == "[]" {
-		return "", nil
+		fmt.Printf("[DEBUG] No zonal managed instance groups found in zone %s\n", zone)
+		// Also check regional MIGs
+		region := zone[:strings.LastIndex(zone, "-")]
+		fmt.Printf("[DEBUG] Checking regional MIGs in region %s\n", region)
+
+		output, err = c.RunGcloudCommand(ctx,
+			"compute", "instance-groups", "managed", "list",
+			"--regions", region,
+			"--format", "json",
+		)
+		if err != nil {
+			fmt.Printf("[DEBUG] Failed to list regional MIGs: %v\n", err)
+			return "", nil
+		}
+
+		output = cleanJSONOutput(output)
+		if output == "" || output == "[]" {
+			fmt.Printf("[DEBUG] No regional managed instance groups found\n")
+			return "", nil
+		}
 	}
 
 	// Parse the MIG list
@@ -988,6 +1049,8 @@ func (c *Client) GetInstanceManagedInstanceGroup(ctx context.Context, instanceNa
 		}
 		return "", fmt.Errorf("failed to parse managed instance groups: %w", err)
 	}
+
+	fmt.Printf("[DEBUG] Found %d MIGs, checking each one\n", len(migs))
 
 	// Check each MIG to see if it contains our instance
 	for _, mig := range migs {
@@ -1015,11 +1078,13 @@ func (c *Client) GetInstanceManagedInstanceGroup(ctx context.Context, instanceNa
 				instName = parts[len(parts)-1]
 			}
 			if instName == instanceName {
+				fmt.Printf("[DEBUG] Found instance %s in MIG %s (via fallback method)\n", instanceName, mig.Name)
 				return mig.Name, nil
 			}
 		}
 	}
 
+	fmt.Printf("[DEBUG] Instance %s not found in any MIG\n", instanceName)
 	return "", nil
 }
 
@@ -1061,6 +1126,12 @@ func (c *Client) GetOrCreateSharedInstanceGroups(ctx context.Context, nodes []No
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	// Log input nodes for debugging
+	fmt.Printf("[DEBUG] GetOrCreateSharedInstanceGroups called with %d nodes\n", len(nodes))
+	for i, node := range nodes {
+		fmt.Printf("[DEBUG] Node %d: Name=%s, Zone=%s, MIG=%s\n", i, node.Name, node.Zone, node.ManagedInstanceGroup)
+	}
+
 	// Separate nodes into managed and unmanaged groups
 	managedIGs := make(map[string]bool)
 	unmanagedNodesByZone := make(map[string][]string)
@@ -1068,10 +1139,12 @@ func (c *Client) GetOrCreateSharedInstanceGroups(ctx context.Context, nodes []No
 	for _, node := range nodes {
 		if node.ManagedInstanceGroup != "" {
 			// Node belongs to a managed instance group
+			fmt.Printf("[DEBUG] Node %s belongs to MIG %s\n", node.Name, node.ManagedInstanceGroup)
 			managedIGs[node.ManagedInstanceGroup] = true
 			c.nodeToInstanceGroup[node.Name] = node.ManagedInstanceGroup
 		} else {
 			// Node needs to be added to an unmanaged instance group
+			fmt.Printf("[DEBUG] Node %s has no MIG, will create unmanaged IG\n", node.Name)
 			unmanagedNodesByZone[node.Zone] = append(unmanagedNodesByZone[node.Zone], node.Name)
 		}
 	}
@@ -1079,7 +1152,9 @@ func (c *Client) GetOrCreateSharedInstanceGroups(ctx context.Context, nodes []No
 	var instanceGroups []string
 
 	// Add all managed instance groups to the result
+	fmt.Printf("[DEBUG] Found %d managed instance groups\n", len(managedIGs))
 	for migName := range managedIGs {
+		fmt.Printf("[DEBUG] Adding MIG to result: %s\n", migName)
 		instanceGroups = append(instanceGroups, migName)
 	}
 
