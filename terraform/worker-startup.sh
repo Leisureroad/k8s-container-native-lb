@@ -28,12 +28,3 @@ sudo sysctl -w net.bridge.bridge-nf-call-iptables=1
 # Disable ip_aliases in google-guest-agent
 sudo sed -i 's/ip_aliases = true/ip_aliases = false/' /etc/default/instance_configs.cfg
 sudo systemctl restart google-guest-agent
-
-# Create a systemd override for the kubelet
-sudo mkdir -p /etc/systemd/system/kubelet.service.d
-cat <<EOF | sudo tee /etc/systemd/system/kubelet.service.d/20-gce.conf
-[Service]
-Environment="KUBELET_EXTRA_ARGS=--cloud-provider=gce --provider-id=gce://$(curl -s -H "Metadata-Flavor: Google" http://metadata.google.internal/computeMetadata/v1/project/project-id)/$(curl -s -H "Metadata-Flavor: Google" http://metadata.google.internal/computeMetadata/v1/instance/zone | cut -d/ -f4)/$(curl -s -H "Metadata-Flavor: Google" http://metadata.google.internal/computeMetadata/v1/instance/name)"
-EOF
-sudo systemctl daemon-reload
-sudo systemctl restart kubelet
