@@ -48,7 +48,7 @@ resource "null_resource" "join_workers" {
 
   provisioner "local-exec" {
     command = <<EOT
-    until gcloud compute instances list --filter='name~kub-n' --project=${var.project_id} --format='get(name)' | xargs -I {} gcloud compute ssh {} --project=${var.project_id} --zone ${var.zone} --tunnel-through-iap --command="echo ok" &> /dev/null; do echo "Waiting for worker nodes to be ready..."; sleep 10; done
+    until gcloud compute instances list --filter='name~kub-n' --project=${var.project_id} --format='get(name)' | xargs -I {} gcloud compute ssh {} --project=${var.project_id} --zone ${var.zone} --tunnel-through-iap --command="test -f /usr/bin/kubeadm" &> /dev/null; do echo "Waiting for worker nodes to be ready..."; sleep 10; done
     join_command_str=$(cat /tmp/join_command.sh)
     api_server_endpoint=$(echo $join_command_str | awk '{print $3}')
     token=$(echo $join_command_str | awk '{print $5}')
@@ -138,7 +138,7 @@ resource "google_compute_instance_group_manager" "workers" {
   name               = "kub-n-group"
   base_instance_name = "kub-n"
   zone               = var.zone
-  target_size        = 2
+  target_size        = 3
 
   version {
     instance_template = google_compute_instance_template.worker_template.id
