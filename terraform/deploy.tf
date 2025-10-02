@@ -38,6 +38,50 @@ resource "google_compute_instance" "master" {
   }
 }
 
+resource "null_resource" "join_workers" {
+  depends_on = [google_compute_instance_group_manager.workers]
+
+  triggers = {
+    instance_template = google_compute_instance_template.worker_template.id
+    target_size       = google_compute_instance_group_manager.workers.target_size
+  }
+
+  provisioner "local-exec" {
+    command = <<EOT
+    until gcloud compute instances list --filter='name~kub-n' --project=${var.project_id} --format='get(name)' | xargs -I {} gcloud compute ssh {} --project=${var.project_id} --zone ${var.zone} --tunnel-through-iap --command="echo ok" &> /dev/null; do echo "Waiting for worker nodes to be ready..."; sleep 10; done
+    join_command_str=$(cat /tmp/join_command.sh)
+    api_server_endpoint=$(echo $join_command_str | awk '{print $3}')
+    token=$(echo $join_command_str | awk '{print $5}')
+    ca_cert_hash=$(echo $join_command_str | awk '{print $7}')
+
+    for instance in $(gcloud compute instances list --filter='name~kub-n' --project=${var.project_id} --format='get(name)'); do
+      if ! gcloud compute ssh kub-m --project=${var.project_id} --zone ${var.zone} --tunnel-through-iap --command="sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl get node $instance" &> /dev/null; then
+        echo "Node $instance is not in the cluster. Joining..."
+        gcloud compute ssh $instance --project=${var.project_id} --zone ${var.zone} --tunnel-through-iap --command="sudo kubeadm reset -f"
+        gcloud compute ssh $instance --project=${var.project_id} --zone ${var.zone} --tunnel-through-iap --command="cat <<EOF > /tmp/kubeadm-join-config.yaml
+apiVersion: kubeadm.k8s.io/v1beta3
+kind: JoinConfiguration
+discovery:
+  bootstrapToken:
+    apiServerEndpoint: $${api_server_endpoint}
+    token: $${token}
+    caCertHashes:
+    - $${ca_cert_hash}
+nodeRegistration:
+  name: $instance
+  kubeletExtraArgs:
+    cloud-provider: gce
+    provider-id: gce://${var.project_id}/${var.zone}/$instance
+EOF"
+        gcloud compute ssh $instance --project=${var.project_id} --zone ${var.zone} --tunnel-through-iap --command="sudo kubeadm join --config /tmp/kubeadm-join-config.yaml"
+      else
+        echo "Node $instance is already in the cluster. Skipping."
+      fi
+    done
+    EOT
+  }
+}
+
 resource "null_resource" "get_join_command" {
   depends_on = [google_compute_instance.master]
 
@@ -106,19 +150,4 @@ resource "google_compute_instance_group_manager" "workers" {
   }
 
   depends_on = [null_resource.get_join_command]
-}
-
-resource "null_resource" "join_workers" {
-  depends_on = [google_compute_instance_group_manager.workers]
-
-  triggers = {
-    instance_template = google_compute_instance_template.worker_template.id
-  }
-
-  provisioner "local-exec" {
-    command = <<EOT
-    gcloud compute instances list --filter='name~kub-n' --project=${var.project_id} --format='get(name)' | xargs -I {} gcloud compute ssh kub-m --project=${var.project_id} --zone ${var.zone} --tunnel-through-iap --command="sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl delete node {}" || true
-    until gcloud compute instances list --filter='name~kub-n' --project=${var.project_id} --format='get(name)' | xargs -I {} gcloud compute ssh {} --project=${var.project_id} --zone ${var.zone} --tunnel-through-iap --command="command -v kubeadm" &> /dev/null; do echo "Waiting for kubeadm on worker nodes..."; sleep 10; done && gcloud compute ssh kub-m --project=${var.project_id} --zone ${var.zone} --tunnel-through-iap --command="sudo kubeadm token create --print-join-command" > /tmp/join_command.sh && gcloud compute instances list --filter='name~kub-n' --project=${var.project_id} --format='get(name)' | xargs -I {} gcloud compute ssh {} --project=${var.project_id} --zone ${var.zone} --tunnel-through-iap --command="sudo kubeadm reset -f && sudo $(cat /tmp/join_command.sh)"
-    EOT
-  }
 }
