@@ -1,24 +1,20 @@
-data "google_compute_instance_group" "workers_group" {
-  self_link = google_compute_instance_group_manager.workers.instance_group
-}
-
-data "google_compute_instance" "workers" {
-  for_each = toset(data.google_compute_instance_group.workers_group.instances)
-  self_link = each.value
-}
-
 output "cluster_summary" {
   value = <<-EOT
-### IP Ranges
-- **Node CIDR:** `${var.vpc_cidr_range}`
-- **POD CIDR:** `${var.pod_cidr_range}`
-- **Service CIDR:** `${var.service_cidr_range}`
+# Environment
+* Project ID: ${var.project_id}
+* Region: ${var.region}
+* Zone: ${var.zone}
 
-### K8s Cluster
+# Network
+* Node CIDR: ${var.vpc_cidr_range}
+* Pod CIDR: ${var.pod_cidr_range}
+* Service CIDR: ${var.service_cidr_range}
 
-| Role   | Name       | IP Address  | Provider ID                                  |
-|------------|------------|-------------|----------------------------------------------|
-| Master | ${google_compute_instance.master.name} | ${google_compute_instance.master.network_interface[0].network_ip} | gce://${var.project_id}/${var.zone}/${google_compute_instance.master.name} |
-${join("\n", [for worker in values(data.google_compute_instance.workers) : format("| Worker | %s | %s | gce://${var.project_id}/${var.zone}/%s |", worker.name, worker.network_interface[0].network_ip, worker.name)])}
+# K8s cluster
+* Master: ${google_compute_instance.master.name} | ${google_compute_instance.master.network_interface[0].network_ip}
+* Worker instance group: ${google_compute_instance_group_manager.workers.name} | ${google_compute_instance_group_manager.workers.target_size}
+
+To see the nodes with their provider ID and assigned pod range, run the following command:
+`gcloud compute ssh kub-m --project=${var.project_id} --zone=${var.zone} --tunnel-through-iap --command="sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl get nodes -o custom-columns=NAME:.metadata.name,PROVIDER-ID:.spec.providerID,POD-CIDR:.spec.podCIDR"`
 EOT
 }
