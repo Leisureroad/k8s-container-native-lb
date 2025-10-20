@@ -185,6 +185,11 @@ resource "google_service_networking_connection" "vpc_peering" {
   reserved_peering_ranges = [google_compute_global_address.peering_range.name]
 }
 
+variable "worker_pool_name" {
+  description = "The name for your Cloud Build worker pool"
+  type        = string
+}
+
 resource "google_cloudbuild_worker_pool" "pool" {
   # This must wait for the VPC peering to be active
   # and the cloudbuild API to be enabled.
