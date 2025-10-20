@@ -20,10 +20,10 @@ resource "google_compute_instance" "master" {
   network_interface {
     subnetwork = google_compute_subnetwork.k8s_subnet.id
     network_ip = cidrhost(var.vpc_cidr_range, 10)
-    alias_ip_range {
-      ip_cidr_range         = cidrsubnet(var.pod_cidr_range, 8, 0)
-      subnetwork_range_name = "pod-range"
-    }
+    #alias_ip_range {
+    #  ip_cidr_range         = cidrsubnet(var.pod_cidr_range, 8, 0)
+    #  subnetwork_range_name = "pod-range"
+    #}
   }
 
   service_account {
@@ -48,11 +48,13 @@ resource "null_resource" "join_workers" {
 
   provisioner "local-exec" {
     command = <<EOT
-    until gcloud compute instances list --filter='name~kub-n' --project=${var.project_id} --format='get(name)' | xargs -I {} gcloud compute ssh {} --project=${var.project_id} --zone ${var.zone} --tunnel-through-iap --command="test -f /usr/bin/kubeadm" &> /dev/null; do echo "Waiting for worker nodes to be ready..."; sleep 10; done
+    until gcloud compute instances list --filter='name~kub-n' --project=${var.project_id} --format='get(name)' | xargs -I {} gcloud compute ssh {} --project=${var.project_id} --zone ${var.zone} --tunnel-through-iap --command="test -f /usr/bin/kubeadm" &> /dev/null; do echo "Waiting for worker nodes to be ready..."; sleep 60; done
     join_command_str=$(cat /tmp/join_command.sh)
     api_server_endpoint=$(echo $join_command_str | awk '{print $3}')
     token=$(echo $join_command_str | awk '{print $5}')
     ca_cert_hash=$(echo $join_command_str | awk '{print $7}')
+
+    sleep 60
 
     for instance in $(gcloud compute instances list --filter='name~kub-n' --project=${var.project_id} --format='get(name)'); do
       if ! gcloud compute ssh kub-m --project=${var.project_id} --zone ${var.zone} --tunnel-through-iap --command="sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl get node $instance" &> /dev/null; then
@@ -150,4 +152,53 @@ resource "google_compute_instance_group_manager" "workers" {
   }
 
   depends_on = [null_resource.get_join_command]
+}
+
+resource "google_project_service" "servicenetworking" {
+  project = var.project_id
+  service = "servicenetworking.googleapis.com"
+}
+
+resource "google_project_service" "cloudbuild" {
+  project = var.project_id
+  service = "cloudbuild.googleapis.com"
+}
+
+resource "google_compute_global_address" "peering_range" {
+  # This depends on the VPC data source
+  project = var.project_id
+
+  # Creates the name "reserved-range-YOUR_VPC_NAME"
+  name          = "reserved-range-${google_compute_network.main.id}"
+  purpose       = "VPC_PEERING"
+  address_type  = "INTERNAL"
+  prefix_length = 24
+  network       = google_compute_network.main.id
+}
+
+resource "google_service_networking_connection" "vpc_peering" {
+  # This must wait for the API to be enabled
+  depends_on = [google_project_service.servicenetworking]
+
+  network                 = google_compute_network.main.id
+  service                 = "servicenetworking.googleapis.com"
+  reserved_peering_ranges = [google_compute_global_address.peering_range.name]
+}
+
+resource "google_cloudbuild_worker_pool" "pool" {
+  # This must wait for the VPC peering to be active
+  # and the cloudbuild API to be enabled.
+  depends_on = [
+    google_service_networking_connection.vpc_peering,
+    google_project_service.cloudbuild
+  ]
+
+  name     = var.worker_pool_name
+  location = var.region
+  project  = var.project_id
+
+  network_config {
+    # This links the pool to your VPC network
+    peered_network = google_compute_network.main.id
+  }
 }

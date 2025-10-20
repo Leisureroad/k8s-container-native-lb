@@ -73,7 +73,17 @@ resource "google_compute_firewall" "allow_internal" {
   source_ranges = [var.vpc_cidr_range, var.pod_cidr_range, var.service_cidr_range]
 }
 
+resource "google_compute_firewall" "allow_access_api_server" {
+  name    = "k8s-allow-api-server"
+  network = google_compute_network.main.name
 
+  allow {
+    protocol = "tcp"
+    ports    = ["6443"]
+  }
+
+  source_ranges = ["10.0.0.0/1"]
+}
 
 resource "google_compute_router" "router" {
   name    = "k8s-router"
