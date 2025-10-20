@@ -169,11 +169,11 @@ resource "google_compute_global_address" "peering_range" {
   project = var.project_id
 
   # Creates the name "reserved-range-YOUR_VPC_NAME"
-  name          = "reserved-range-${google_compute_network.main.id}"
+  name          = "reserved-range-${google_compute_network.main.name}"
   purpose       = "VPC_PEERING"
   address_type  = "INTERNAL"
   prefix_length = 24
-  network       = google_compute_network.main.id
+  network       = google_compute_network.main.name
 }
 
 resource "google_service_networking_connection" "vpc_peering" {
