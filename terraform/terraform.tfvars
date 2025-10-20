@@ -1,4 +1,4 @@
-project_id = "flius-project-alchemy"
+project_id = "project-alchemy-demo-fliu"
 region     = "asia-southeast1"
 zone       = "asia-southeast1-a"
 vpc_cidr_range = "10.168.0.0/24"
