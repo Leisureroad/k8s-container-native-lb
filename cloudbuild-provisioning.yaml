@@ -28,7 +28,7 @@ steps:
         echo "--- Running terraform commands ---"
         terraform init
         terraform plan
-        terraform apply -auto-approve
+        terraform apply -auto-approve -var="project_id=${PROJECT_ID}"
 
     waitFor: ['Clone Private Repo']
 
