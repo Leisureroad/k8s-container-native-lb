@@ -82,7 +82,7 @@ resource "google_compute_firewall" "allow_access_api_server" {
     ports    = ["6443"]
   }
 
-  source_ranges = ["10.0.0.0/1"]
+  source_ranges = ["10.0.0.0/8"]
 }
 
 resource "google_compute_router" "router" {
