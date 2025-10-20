@@ -1,0 +1,62 @@
+steps:
+  # This step clones the repo using the HTTPS token
+  - name: 'gcr.io/cloud-builders/git'
+    id: 'Clone Private Repo'
+    entrypoint: 'bash'
+    args:
+      - '-c'
+      - |
+        git clone --branch unified-operator https://gitlab+deploy-token-9481263:$$GITLAB_TOKEN@gitlab.com/google-cloud-ce/googlers/liufan/k8s-container-native-lb.git
+    secretEnv: ['GITLAB_TOKEN']
+
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    id: 'Run gcloud and terraform'
+    entrypoint: 'bash'
+    dir: 'terraform'
+    args:
+      - '-c'
+      - |
+        apt-get update && apt-get install -y wget unzip
+        wget "https://releases.hashicorp.com/terraform/1.8.5/terraform_1.8.5_linux_amd64.zip"
+        unzip terraform_1.8.5_linux_amd64.zip
+        mv terraform /usr/local/bin/
+
+        echo "--- Verifying tools ---"
+        gcloud --version
+        terraform --version
+        
+        echo "--- Running terraform commands ---"
+        terraform init
+        terraform plan
+        terraform apply -auto-approve
+
+    waitFor: ['Clone Private Repo']
+
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'build image'
+    dir: 'k8s-container-native-lb'
+    args:
+    - 'build'
+    - '-t'
+    - '${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:${_VERSION}'
+    - '.'
+    waitFor: ['Run gcloud and terraform']
+
+images:
+- '${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:${_VERSION}'
+
+# This section makes the secret available as an environment variable
+availableSecrets:
+  secretManager:
+    - versionName: projects/$PROJECT_ID/secrets/gitlab-deploy-token/versions/latest
+      # This maps the secret to the env var 'GITLAB_TOKEN'
+      env: 'GITLAB_TOKEN'
+
+substitutions:
+  _REGISTRY: asia-southeast1-docker.pkg.dev
+  _REPOSITORY: k8s-operator-repo
+  _ZONE: asia-southeast1-a
+  _IMAGE_NAME: k8s-lb-operator
+  _VERSION: v0.4.13
+options:
+  substitution_option: 'ALLOW_LOOSE'
