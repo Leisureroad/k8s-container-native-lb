@@ -1082,8 +1082,7 @@ func (c *Client) GetNodeNetwork(ctx context.Context, nodeName string, zone strin
 }
 
 // GetOrCreateSharedInstanceGroups returns the managed instance groups for the given nodes
-// For Cilium-managed services, we only track the MIGs but don't actually use them
-// since Cilium handles load balancing via eBPF
+// These MIGs will be used with our own backend services instead of Cilium's
 func (c *Client) GetOrCreateSharedInstanceGroups(ctx context.Context, nodes []NodeInfo) ([]string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1094,13 +1093,13 @@ func (c *Client) GetOrCreateSharedInstanceGroups(ctx context.Context, nodes []No
 		fmt.Printf("[DEBUG] Node %d: Name=%s, Zone=%s, MIG=%s\n", i, node.Name, node.Zone, node.ManagedInstanceGroup)
 	}
 
-	// Collect all managed instance groups for tracking purposes
+	// Collect all managed instance groups
 	managedIGs := make(map[string]bool)
 
 	for _, node := range nodes {
 		if node.ManagedInstanceGroup != "" {
 			// Node belongs to a managed instance group
-			fmt.Printf("[DEBUG] Node %s belongs to MIG %s (tracking only for Cilium)\n", node.Name, node.ManagedInstanceGroup)
+			fmt.Printf("[DEBUG] Node %s belongs to MIG %s (will use with our backend service)\n", node.Name, node.ManagedInstanceGroup)
 			managedIGs[node.ManagedInstanceGroup] = true
 			c.nodeToInstanceGroup[node.Name] = node.ManagedInstanceGroup
 		} else {
@@ -1113,15 +1112,14 @@ func (c *Client) GetOrCreateSharedInstanceGroups(ctx context.Context, nodes []No
 
 	var instanceGroups []string
 
-	// Return the managed instance groups for informational purposes only
-	// These won't be added to Cilium's backend service to avoid conflicts
-	fmt.Printf("[DEBUG] Found %d managed instance groups (for tracking only)\n", len(managedIGs))
+	// Return the managed instance groups that will be added to our backend service
+	fmt.Printf("[DEBUG] Found %d managed instance groups (will add to our backend service)\n", len(managedIGs))
 	for migName := range managedIGs {
-		fmt.Printf("[DEBUG] Tracking MIG: %s (not adding to Cilium backend service)\n", migName)
+		fmt.Printf("[DEBUG] Will add MIG to backend service: %s\n", migName)
 		instanceGroups = append(instanceGroups, migName)
 	}
 
-	fmt.Printf("[DEBUG] Final result: %d managed instance groups (informational only)\n", len(instanceGroups))
+	fmt.Printf("[DEBUG] Final result: %d managed instance groups for backend service\n", len(instanceGroups))
 	return instanceGroups, nil
 }
 
