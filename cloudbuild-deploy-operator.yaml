@@ -9,6 +9,16 @@ steps:
         git clone --branch unified-operator https://gitlab+deploy-token-9481263:$$GITLAB_TOKEN@gitlab.com/google-cloud-ce/googlers/liufan/k8s-container-native-lb.git
     secretEnv: ['GITLAB_TOKEN']
 
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'Build image'
+    dir: 'k8s-container-native-lb'
+    args:
+    - 'build'
+    - '-t'
+    - '${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:${_VERSION}'
+    - '.'
+    waitFor: ['Clone Private Repo']
+
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
     id: 'Deploy operator'
     entrypoint: 'bash'
@@ -41,7 +51,10 @@ steps:
         make deploy IMG=${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:${_VERSION}
         kubectl apply -f aliasipconfig.yaml
         kubectl apply -f cloud-provider-rbac.yaml
-    waitFor: ['Clone Private Repo'] 
+    waitFor: ['Build image'] 
+
+images:
+- '${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:${_VERSION}'
 
 # This section makes the secret available as an environment variable
 availableSecrets:
@@ -55,6 +68,6 @@ substitutions:
   _REPOSITORY: k8s-operator-repo
   _ZONE: asia-southeast1-a
   _IMAGE_NAME: k8s-lb-operator
-  _VERSION: v0.4.13
+  _VERSION: v0.1.2
 options:
   substitution_option: 'ALLOW_LOOSE'
