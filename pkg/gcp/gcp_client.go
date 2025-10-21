@@ -313,44 +313,11 @@ func (c *Client) CreateOrUpdateHealthCheck(ctx context.Context, config HealthChe
 	return &healthCheck, nil
 }
 
-// CreateOrUpdateInstanceGroup creates or updates an unmanaged instance group
+// CreateOrUpdateInstanceGroup is deprecated - we no longer create unmanaged instance groups
+// GKE worker nodes are already in managed instance groups
+// Keeping this method for backward compatibility but it should not be used
 func (c *Client) CreateOrUpdateInstanceGroup(ctx context.Context, config InstanceGroupConfig) (*InstanceGroup, error) {
-	// Check if instance group exists
-	_, err := c.RunGcloudCommand(ctx,
-		"compute", "instance-groups", "unmanaged", "describe", config.Name,
-		"--zone", config.Zone,
-	)
-
-	if err != nil && strings.Contains(err.Error(), "not found") {
-		// Create instance group
-		_, err = c.RunGcloudCommandWithRetry(ctx, 3,
-			"compute", "instance-groups", "unmanaged", "create", config.Name,
-			"--zone", config.Zone,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create instance group: %w", err)
-		}
-	}
-
-	// Add instances to group
-	for _, instance := range config.Instances {
-		_, err = c.RunGcloudCommand(ctx,
-			"compute", "instance-groups", "unmanaged", "add-instances", config.Name,
-			"--instances", instance,
-			"--zone", config.Zone,
-		)
-		// Ignore error if instance is already a member
-		if err != nil && !strings.Contains(err.Error(), "already a member") {
-			return nil, fmt.Errorf("failed to add instance %s to group: %w", instance, err)
-		}
-	}
-
-	return &InstanceGroup{
-		Name:      config.Name,
-		Zone:      config.Zone,
-		SelfLink:  fmt.Sprintf("projects/%s/zones/%s/instanceGroups/%s", c.ProjectID, config.Zone, config.Name),
-		Instances: config.Instances,
-	}, nil
+	return nil, fmt.Errorf("CreateOrUpdateInstanceGroup is deprecated - GKE nodes should already be in managed instance groups")
 }
 
 // CreateOrUpdateBackendService is deprecated - we now rely on Cilium to create backend services
@@ -813,64 +780,19 @@ func (c *Client) UpdateBackendServiceBackends(ctx context.Context, backendServic
 	return nil
 }
 
-// GetInstanceGroup gets an instance group by name and zone
+// GetInstanceGroup is deprecated - we no longer manage unmanaged instance groups
 func (c *Client) GetInstanceGroup(ctx context.Context, name string, zone string) (*InstanceGroup, error) {
-	output, err := c.RunGcloudCommand(ctx,
-		"compute", "instance-groups", "unmanaged", "describe", name,
-		"--zone", zone,
-		"--format", "json",
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	var ig InstanceGroup
-	if err := json.Unmarshal([]byte(output), &ig); err != nil {
-		return nil, fmt.Errorf("failed to parse instance group: %w", err)
-	}
-
-	return &ig, nil
+	return nil, fmt.Errorf("GetInstanceGroup is deprecated - we only use managed instance groups in GKE")
 }
 
-// GetInstanceGroupMembers lists all instances in an instance group
+// GetInstanceGroupMembers is deprecated - we no longer manage unmanaged instance groups
 func (c *Client) GetInstanceGroupMembers(ctx context.Context, name string, zone string) ([]string, error) {
-	output, err := c.RunGcloudCommand(ctx,
-		"compute", "instance-groups", "unmanaged", "list-instances", name,
-		"--zone", zone,
-		"--format", "value(instance)",
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	if output == "" {
-		return []string{}, nil
-	}
-
-	// Extract instance names from the output
-	lines := strings.Split(strings.TrimSpace(output), "\n")
-	var instances []string
-	for _, line := range lines {
-		if line != "" {
-			// The output contains full instance URLs, extract just the name
-			parts := strings.Split(line, "/")
-			if len(parts) > 0 {
-				instances = append(instances, parts[len(parts)-1])
-			}
-		}
-	}
-
-	return instances, nil
+	return nil, fmt.Errorf("GetInstanceGroupMembers is deprecated - we only use managed instance groups in GKE")
 }
 
-// AddInstanceToGroup adds an instance to an instance group
+// AddInstanceToGroup is deprecated - we no longer manage unmanaged instance groups
 func (c *Client) AddInstanceToGroup(ctx context.Context, groupName string, zone string, instanceName string) error {
-	_, err := c.RunGcloudCommand(ctx,
-		"compute", "instance-groups", "unmanaged", "add-instances", groupName,
-		"--instances", instanceName,
-		"--zone", zone,
-	)
-	return err
+	return fmt.Errorf("AddInstanceToGroup is deprecated - GKE nodes are already in managed instance groups")
 }
 
 // DeleteLoadBalancer deletes only the resources we manage (firewall rules)
@@ -915,43 +837,9 @@ func (c *Client) DeleteLoadBalancer(ctx context.Context, name string) error {
 		}
 	}
 
-	// Note: We don't delete shared instance groups (k8s-ig-*) here
-	// as they may be used by other services. The old per-service instance groups
-	// are no longer created, but we keep this code for backward compatibility
-	// to clean up any legacy instance groups
-	igName := fmt.Sprintf("%s-ig", name)
-	// Try to delete from all zones since we might not know the exact zone
-	// First try the configured zone
-	_, err := c.RunGcloudCommand(ctx,
-		"compute", "instance-groups", "unmanaged", "delete", igName,
-		"--zone", c.Zone,
-		"--quiet",
-	)
-	
-	// If failed and the error indicates it wasn't found in the configured zone,
-	// list all instance groups and find the correct zone
-	if err != nil && strings.Contains(err.Error(), "not found") {
-		// List instance groups across all zones to find where it exists
-		output, listErr := c.RunGcloudCommand(ctx,
-			"compute", "instance-groups", "unmanaged", "list",
-			"--filter", fmt.Sprintf("name=%s", igName),
-			"--format", "value(zone)",
-		)
-		if listErr == nil && output != "" {
-			// Extract zone from the output (it's a URL like: .../zones/us-central1-a)
-			zone := strings.TrimSpace(output)
-			if strings.Contains(zone, "/") {
-				parts := strings.Split(zone, "/")
-				zone = parts[len(parts)-1]
-			}
-			// Try deleting from the found zone
-			c.RunGcloudCommand(ctx,
-				"compute", "instance-groups", "unmanaged", "delete", igName,
-				"--zone", zone,
-				"--quiet",
-			)
-		}
-	}
+	// Note: We no longer need to delete unmanaged instance groups
+	// as we only use managed instance groups from GKE.
+	// Keeping this comment for historical reference.
 
 	return nil
 }
@@ -1193,8 +1081,8 @@ func (c *Client) GetNodeNetwork(ctx context.Context, nodeName string, zone strin
 	return "", fmt.Errorf("failed to parse network name from URL: %s", networkURL)
 }
 
-// GetOrCreateSharedInstanceGroups ensures shared instance groups exist for the given nodes
-// and returns the list of instance group names
+// GetOrCreateSharedInstanceGroups returns the managed instance groups for the given nodes
+// In GKE, all worker nodes created from instance templates are already in managed instance groups
 func (c *Client) GetOrCreateSharedInstanceGroups(ctx context.Context, nodes []NodeInfo) ([]string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1205,9 +1093,8 @@ func (c *Client) GetOrCreateSharedInstanceGroups(ctx context.Context, nodes []No
 		fmt.Printf("[DEBUG] Node %d: Name=%s, Zone=%s, MIG=%s\n", i, node.Name, node.Zone, node.ManagedInstanceGroup)
 	}
 
-	// Separate nodes into managed and unmanaged groups
+	// Collect all managed instance groups
 	managedIGs := make(map[string]bool)
-	unmanagedNodesByZone := make(map[string][]string)
 
 	for _, node := range nodes {
 		if node.ManagedInstanceGroup != "" {
@@ -1216,9 +1103,11 @@ func (c *Client) GetOrCreateSharedInstanceGroups(ctx context.Context, nodes []No
 			managedIGs[node.ManagedInstanceGroup] = true
 			c.nodeToInstanceGroup[node.Name] = node.ManagedInstanceGroup
 		} else {
-			// Node needs to be added to an unmanaged instance group
-			fmt.Printf("[DEBUG] Node %s has no MIG, will create unmanaged IG\n", node.Name)
-			unmanagedNodesByZone[node.Zone] = append(unmanagedNodesByZone[node.Zone], node.Name)
+			// In GKE, all worker nodes should belong to a managed instance group
+			// If we can't find the MIG, log an error but continue
+			fmt.Printf("[ERROR] Node %s does not belong to any managed instance group. This is unexpected in GKE.\n", node.Name)
+			// Try to find the MIG again with a different approach or return an error
+			return nil, fmt.Errorf("node %s does not belong to any managed instance group, which is unexpected for GKE worker nodes", node.Name)
 		}
 	}
 
@@ -1231,78 +1120,12 @@ func (c *Client) GetOrCreateSharedInstanceGroups(ctx context.Context, nodes []No
 		instanceGroups = append(instanceGroups, migName)
 	}
 
-	// Create or update shared unmanaged instance groups for remaining nodes
-	fmt.Printf("[DEBUG] Creating unmanaged instance groups for %d zones\n", len(unmanagedNodesByZone))
-	for zone, nodeNames := range unmanagedNodesByZone {
-		// Use a consistent naming pattern for shared instance groups
-		igName := fmt.Sprintf("k8s-ig-%s", zone)
-		fmt.Printf("[DEBUG] Creating/updating unmanaged IG %s with %d nodes\n", igName, len(nodeNames))
-
-		// Get existing instance group or create new one
-		ig, err := c.ensureSharedInstanceGroup(ctx, igName, zone, nodeNames)
-		if err != nil {
-			return nil, fmt.Errorf("failed to ensure shared instance group for zone %s: %w", zone, err)
-		}
-
-		instanceGroups = append(instanceGroups, ig.Name)
-
-		// Update tracking
-		for _, nodeName := range nodeNames {
-			c.nodeToInstanceGroup[nodeName] = igName
-		}
-	}
-
-	fmt.Printf("[DEBUG] Final result: %d instance groups (MIGs + unmanaged)\n", len(instanceGroups))
+	fmt.Printf("[DEBUG] Final result: %d managed instance groups\n", len(instanceGroups))
 	return instanceGroups, nil
 }
 
-// ensureSharedInstanceGroup creates or updates a shared instance group
-func (c *Client) ensureSharedInstanceGroup(ctx context.Context, igName string, zone string, nodeNames []string) (*InstanceGroup, error) {
-	// Check if instance group exists
-	existingIG, err := c.GetInstanceGroup(ctx, igName, zone)
-	if err != nil && !strings.Contains(err.Error(), "not found") {
-		return nil, fmt.Errorf("failed to check instance group: %w", err)
-	}
-
-	if existingIG != nil {
-		// Instance group exists, ensure all nodes are added
-		// Get current members
-		currentMembers, err := c.GetInstanceGroupMembers(ctx, igName, zone)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get instance group members: %w", err)
-		}
-
-		// Create a set of current members for quick lookup
-		currentMemberSet := make(map[string]bool)
-		for _, member := range currentMembers {
-			currentMemberSet[member] = true
-		}
-
-		// Add any missing nodes
-		for _, nodeName := range nodeNames {
-			if !currentMemberSet[nodeName] {
-				err := c.AddInstanceToGroup(ctx, igName, zone, nodeName)
-				if err != nil && !strings.Contains(err.Error(), "already a member") {
-					return nil, fmt.Errorf("failed to add instance %s to group: %w", nodeName, err)
-				}
-			}
-		}
-
-		return existingIG, nil
-	}
-
-	// Create new shared instance group
-	ig, err := c.CreateOrUpdateInstanceGroup(ctx, InstanceGroupConfig{
-		Name:      igName,
-		Zone:      zone,
-		Instances: nodeNames,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to create shared instance group: %w", err)
-	}
-
-	return ig, nil
-}
+// ensureSharedInstanceGroup is deprecated - we no longer manage unmanaged instance groups
+// This method is removed as GKE nodes are already in managed instance groups
 
 // RegisterServiceUsage registers that a service is using certain instance groups
 func (c *Client) RegisterServiceUsage(serviceKey string, instanceGroups []string) {
@@ -1328,18 +1151,9 @@ func (c *Client) GetServiceInstanceGroups(serviceKey string) []string {
 	return c.serviceToInstanceGroups[serviceKey]
 }
 
-// CleanupUnusedInstanceGroups removes nodes from instance groups that are no longer needed
-// This should be called periodically to clean up instance groups
+// CleanupUnusedInstanceGroups is deprecated - we no longer manage unmanaged instance groups
+// GKE manages the lifecycle of managed instance groups
 func (c *Client) CleanupUnusedInstanceGroups(ctx context.Context, activeNodes map[string]string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	// TODO: Implement cleanup logic
-	// This would:
-	// 1. List all shared instance groups (k8s-ig-*)
-	// 2. Get members of each group
-	// 3. Remove members that are not in activeNodes
-	// 4. Delete empty instance groups
-
+	// No cleanup needed as we only use GKE managed instance groups
 	return nil
 }
