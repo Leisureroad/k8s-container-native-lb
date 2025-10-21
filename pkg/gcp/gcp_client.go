@@ -334,18 +334,13 @@ func (c *Client) CreateOrUpdateBackendService(ctx context.Context, config Backen
 
 	if !backendServiceExists {
 		// Create backend service
-		// For regional backend service, health check must be specified with region
-		healthCheckRef := config.HealthCheck
-		if config.Region != "" && !strings.Contains(config.HealthCheck, "/") {
-			// If health check is just a name, construct the regional reference
-			healthCheckRef = fmt.Sprintf("projects/%s/regions/%s/healthChecks/%s",
-				c.ProjectID, config.Region, config.HealthCheck)
-		}
-		
+		// For regional backend service, just use the health check name
+		// gcloud will automatically handle the regional reference
 		_, err = c.RunGcloudCommandWithRetry(ctx, 3,
 			"compute", "backend-services", "create", config.Name,
 			"--protocol", config.Protocol,
-			"--health-checks", healthCheckRef,
+			"--health-checks", config.HealthCheck,
+			"--health-checks-region", config.Region,
 			"--region", config.Region,
 			"--load-balancing-scheme", config.LoadBalancingScheme,
 		)
@@ -385,17 +380,11 @@ func (c *Client) CreateOrUpdateBackendService(ctx context.Context, config Backen
 			}
 
 			// Update backend service health check
-			// For regional backend service, health check must be specified with region
-			healthCheckRef := config.HealthCheck
-			if config.Region != "" && !strings.Contains(config.HealthCheck, "/") {
-				// If health check is just a name, construct the regional reference
-				healthCheckRef = fmt.Sprintf("projects/%s/regions/%s/healthChecks/%s",
-					c.ProjectID, config.Region, config.HealthCheck)
-			}
-			
+			// For regional backend service, use health-checks-region flag
 			_, err = c.RunGcloudCommand(ctx,
 				"compute", "backend-services", "update", config.Name,
-				"--health-checks", healthCheckRef,
+				"--health-checks", config.HealthCheck,
+				"--health-checks-region", config.Region,
 				"--region", config.Region,
 			)
 			if err != nil {
