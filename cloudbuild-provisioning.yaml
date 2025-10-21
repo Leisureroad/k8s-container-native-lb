@@ -33,7 +33,7 @@ steps:
     waitFor: ['Clone Private Repo']
 
   - name: 'gcr.io/cloud-builders/docker'
-    id: 'build image'
+    id: 'Build image'
     dir: 'k8s-container-native-lb'
     args:
     - 'build'
