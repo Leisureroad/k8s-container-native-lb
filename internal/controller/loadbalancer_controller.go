@@ -305,9 +305,13 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 	var healthCheckPort int32 = 80
 	if len(lb.Spec.Ports) > 0 {
 		healthCheckPort = lb.Spec.Ports[0].NodePort
+		if healthCheckPort == 0 {
+			// If NodePort is not set, use the service port
+			healthCheckPort = lb.Spec.Ports[0].Port
+		}
 	}
 	
-	// Create health check
+	// Create health check - regional for regional backend service
 	_, hcErr := r.GCPClient.CreateOrUpdateHealthCheck(ctx, gcp.HealthCheckConfig{
 		Name:     healthCheckName,
 		Port:     healthCheckPort,
@@ -414,7 +418,10 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 		// For Internal Load Balancer, add network and subnetwork
 		if isInternalLB {
 			frConfig.Network = network
-			// You might want to add subnetwork configuration here if needed
+			// Add subnet for internal load balancer (required for custom subnet mode)
+			if lb.Spec.Subnetwork != "" {
+				frConfig.Subnetwork = lb.Spec.Subnetwork
+			}
 		}
 		
 		// Create our forwarding rule
@@ -456,9 +463,13 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 			LoadBalancingScheme: loadBalancingScheme,
 		}
 		
-		// For Internal Load Balancer, add network
+		// For Internal Load Balancer, add network and subnetwork
 		if isInternalLB {
 			frConfig.Network = network
+			// Add subnet for internal load balancer (required for custom subnet mode)
+			if lb.Spec.Subnetwork != "" {
+				frConfig.Subnetwork = lb.Spec.Subnetwork
+			}
 		}
 		
 		// Create forwarding rule
