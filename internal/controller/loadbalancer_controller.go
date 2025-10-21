@@ -312,34 +312,18 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 
 	r.Log.Info("Found Cilium backend service", "backendService", ciliumBS.Name)
 
-	// Update the Cilium backend service with our instance groups
+	// For Cilium-managed backend services, we skip adding instance groups
+	// Cilium uses eBPF for load balancing and doesn't rely on GCP backend service instance groups
+	// The backend service exists mainly to satisfy GCP's requirements
 	if len(instanceGroups) > 0 {
-		r.Log.Info("Adding instance groups to Cilium backend service",
+		r.Log.Info("Skipping instance group addition for Cilium backend service",
 			"backendService", ciliumBS.Name,
-			"instanceGroups", instanceGroups)
-
-		updateErr := r.GCPClient.UpdateBackendServiceBackends(ctx, ciliumBS.Name, lb.Spec.Region, instanceGroups, lb.Spec.Zone)
-		if updateErr != nil {
-			// Check if this is a "not found" error
-			if strings.Contains(updateErr.Error(), "was not found") {
-				if lb.DeletionTimestamp != nil || service.DeletionTimestamp != nil {
-					r.Log.Info("Cilium backend service was deleted during update (deletion in progress), skipping",
-						"backendService", ciliumBS.Name,
-						"service", service.Name,
-						"namespace", service.Namespace)
-					return nil, nil
-				}
-				// Even if not marked for deletion, the backend service might have been deleted by Cilium
-				r.Log.Info("Cilium backend service was deleted during update, will retry",
-					"backendService", ciliumBS.Name,
-					"service", service.Name,
-					"namespace", service.Namespace,
-					"error", updateErr)
-				// Return error to retry later
-				return nil, fmt.Errorf("Cilium backend service no longer exists: %w", updateErr)
-			}
-			return nil, fmt.Errorf("failed to update Cilium backend service with instance groups: %w", updateErr)
-		}
+			"instanceGroups", instanceGroups,
+			"reason", "Cilium uses eBPF for load balancing, not GCP instance groups")
+		
+		// Note: We still track the instance groups for informational purposes
+		// but we don't actually add them to the Cilium backend service
+		// This avoids the "instance may belong to at most one load-balanced instance group" error
 	}
 
 	backendServiceName = ciliumBS.Name

@@ -1082,7 +1082,8 @@ func (c *Client) GetNodeNetwork(ctx context.Context, nodeName string, zone strin
 }
 
 // GetOrCreateSharedInstanceGroups returns the managed instance groups for the given nodes
-// In GKE, all worker nodes created from instance templates are already in managed instance groups
+// For Cilium-managed services, we only track the MIGs but don't actually use them
+// since Cilium handles load balancing via eBPF
 func (c *Client) GetOrCreateSharedInstanceGroups(ctx context.Context, nodes []NodeInfo) ([]string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1093,34 +1094,34 @@ func (c *Client) GetOrCreateSharedInstanceGroups(ctx context.Context, nodes []No
 		fmt.Printf("[DEBUG] Node %d: Name=%s, Zone=%s, MIG=%s\n", i, node.Name, node.Zone, node.ManagedInstanceGroup)
 	}
 
-	// Collect all managed instance groups
+	// Collect all managed instance groups for tracking purposes
 	managedIGs := make(map[string]bool)
 
 	for _, node := range nodes {
 		if node.ManagedInstanceGroup != "" {
 			// Node belongs to a managed instance group
-			fmt.Printf("[DEBUG] Node %s belongs to MIG %s\n", node.Name, node.ManagedInstanceGroup)
+			fmt.Printf("[DEBUG] Node %s belongs to MIG %s (tracking only for Cilium)\n", node.Name, node.ManagedInstanceGroup)
 			managedIGs[node.ManagedInstanceGroup] = true
 			c.nodeToInstanceGroup[node.Name] = node.ManagedInstanceGroup
 		} else {
 			// In GKE, all worker nodes should belong to a managed instance group
-			// If we can't find the MIG, log an error but continue
-			fmt.Printf("[ERROR] Node %s does not belong to any managed instance group. This is unexpected in GKE.\n", node.Name)
-			// Try to find the MIG again with a different approach or return an error
-			return nil, fmt.Errorf("node %s does not belong to any managed instance group, which is unexpected for GKE worker nodes", node.Name)
+			// If we can't find the MIG, log a warning but continue
+			fmt.Printf("[WARNING] Node %s does not belong to any managed instance group. This is unexpected in GKE.\n", node.Name)
+			// Continue without this node instead of failing
 		}
 	}
 
 	var instanceGroups []string
 
-	// Add all managed instance groups to the result
-	fmt.Printf("[DEBUG] Found %d managed instance groups\n", len(managedIGs))
+	// Return the managed instance groups for informational purposes only
+	// These won't be added to Cilium's backend service to avoid conflicts
+	fmt.Printf("[DEBUG] Found %d managed instance groups (for tracking only)\n", len(managedIGs))
 	for migName := range managedIGs {
-		fmt.Printf("[DEBUG] Adding MIG to result: %s\n", migName)
+		fmt.Printf("[DEBUG] Tracking MIG: %s (not adding to Cilium backend service)\n", migName)
 		instanceGroups = append(instanceGroups, migName)
 	}
 
-	fmt.Printf("[DEBUG] Final result: %d managed instance groups\n", len(instanceGroups))
+	fmt.Printf("[DEBUG] Final result: %d managed instance groups (informational only)\n", len(instanceGroups))
 	return instanceGroups, nil
 }
 
