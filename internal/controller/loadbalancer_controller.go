@@ -414,10 +414,11 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 				// Don't fail completely - continue with what we have
 			}
 		}
+	}
 		
-		r.Log.Info("Backend service configured with managed instance groups",
-			"backendService", backendServiceName,
-			"instanceGroups", instanceGroups)
+	r.Log.Info("Backend service configured with managed instance groups",
+		"backendService", backendServiceName,
+		"instanceGroups", instanceGroups)
 	}
 
 	// Get network from nodes first, as we'll need it for forwarding rule
