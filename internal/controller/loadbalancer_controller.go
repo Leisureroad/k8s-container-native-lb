@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -317,23 +318,47 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 		"type", loadBalancingScheme)
 
 	ciliumBS, findErr := r.GCPClient.FindCiliumBackendService(ctx, service.Name, service.Namespace, lb.Spec.Region)
-	if findErr == nil && ciliumBS != nil {
-		// Found Cilium backend service - we will ignore it and create our own
-		r.Log.Info("Found Cilium backend service, but will create our own with managed instance groups",
-			"ciliumBackendService", ciliumBS.Name,
-			"reason", "Using managed instance groups instead of Cilium eBPF")
-	}
-
-	// Create our own backend service name
-	backendServiceName = fmt.Sprintf("%s-backend", lbName)
 	
-	// Create or update our own backend service with managed instance groups
-	r.Log.Info("Creating/updating backend service with managed instance groups",
-		"backendService", backendServiceName,
-		"instanceGroups", instanceGroups)
+	// Check if we should use Cilium's backend service when all nodes are MIG-managed
+	shouldUseCiliumBackend := false
+	if findErr == nil && ciliumBS != nil {
+		// Check if all instance groups are MIGs (not unmanaged groups)
+		allAreMIGs := true
+		for _, ig := range instanceGroups {
+			// Unmanaged instance groups typically start with "k8s-ig-"
+			if strings.HasPrefix(ig, "k8s-ig-") {
+				allAreMIGs = false
+				break
+			}
+		}
+		
+		if allAreMIGs && len(instanceGroups) > 0 {
+			// All nodes are in MIGs and Cilium has a backend service
+			// We should NOT create our own backend service as it will conflict
+			r.Log.Info("All nodes are MIG-managed and Cilium has backend service, using Cilium's setup",
+				"ciliumBackendService", ciliumBS.Name,
+				"managedInstanceGroups", instanceGroups)
+			shouldUseCiliumBackend = true
+			backendServiceName = ciliumBS.Name
+		} else {
+			// Some nodes are not in MIGs, we need to create our own backend service
+			r.Log.Info("Found Cilium backend service, but will create our own",
+				"ciliumBackendService", ciliumBS.Name,
+				"reason", "Not all nodes are MIG-managed")
+		}
+	}
+	
+	if !shouldUseCiliumBackend {
+		// Create our own backend service name
+		backendServiceName = fmt.Sprintf("%s-backend", lbName)
+		
+		// Create or update our own backend service with managed instance groups
+		r.Log.Info("Creating/updating backend service with managed instance groups",
+			"backendService", backendServiceName,
+			"instanceGroups", instanceGroups)
 
-	// Create health check for our backend service
-	healthCheckName := fmt.Sprintf("%s-health-check", lbName)
+		// Create health check for our backend service
+		healthCheckName := fmt.Sprintf("%s-health-check", lbName)
 	
 	// Get first port for health check
 	var healthCheckPort int32 = 80
@@ -389,11 +414,11 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 				// Don't fail completely - continue with what we have
 			}
 		}
+		
+		r.Log.Info("Backend service configured with managed instance groups",
+			"backendService", backendServiceName,
+			"instanceGroups", instanceGroups)
 	}
-
-	r.Log.Info("Backend service configured with managed instance groups",
-		"backendService", backendServiceName,
-		"instanceGroups", instanceGroups)
 
 	// Get network from nodes first, as we'll need it for forwarding rule
 	network := lb.Spec.Network
