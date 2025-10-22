@@ -21,6 +21,25 @@
 4. Operator 创建/修改额外的 GCP 资源（防火墙规则、后端服务等）来增强 Cilium 创建的负载均衡器
 5. LoadBalancer CRD 记录 Cilium 管理的状态和 IP 地址
 
+## 特殊用例：MIG 管理的节点
+
+### 完全由 MIG 和 Cilium 管理的场景
+当所有节点都由 Managed Instance Groups (MIG) 创建且 Cilium 完全管理负载均衡时，Operator 会自动检测并跳过干预，避免资源冲突：
+
+1. **检测条件**：
+   - 所有 Pod 运行的节点都属于 MIG
+   - Cilium 已经管理了负载均衡器
+   
+2. **Operator 行为**：
+   - 不创建或修改任何 GCP 资源
+   - 仅记录状态，返回 Cilium 提供的 IP
+   - 在日志中标记为 "Skipping operator intervention"
+
+3. **优势**：
+   - 避免与 Cilium 的资源冲突
+   - 减少不必要的 API 调用
+   - 简化 MIG-based 部署的管理
+
 ## 关键修改
 
 ### 1. Service Watcher (`controllers/service_watcher.go`)
@@ -241,6 +260,11 @@ kubectl get loadbalancer lb-test-ilb-service -o jsonpath='{.spec.loadBalancerTyp
    - Instance group 包含运行 Pod 的所有 Node
    - Instance group 会被添加到 Cilium 创建的 backend service 中
    - 确保流量能正确路由到 Pod 所在的 Node
+
+7. **MIG 管理的节点处理**（新增）：
+   - 自动检测所有节点是否属于 Managed Instance Groups
+   - 如果所有节点都由 MIG 管理，Operator 跳过资源创建
+   - 避免与 Cilium 的资源管理产生冲突
 
 ## 故障排查
 

@@ -218,6 +218,7 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 	if len(nodes) > 0 {
 		// Convert nodes to NodeInfo with zone information and check for MIG membership
 		nodeInfos := make([]gcp.NodeInfo, 0, len(nodes))
+		allNodesInMIG := true  // Track if all nodes are MIG-managed
 		for _, node := range nodes {
 			// Parse zone and instance name from provider ID
 			if node.Spec.ProviderID != "" {
@@ -237,6 +238,9 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 
 				if migName != "" {
 					r.Log.Info("Instance belongs to managed instance group", "instance", instanceName, "mig", migName)
+				} else {
+					// At least one node is NOT in a MIG
+					allNodesInMIG = false
 				}
 
 				nodeInfos = append(nodeInfos, gcp.NodeInfo{
@@ -247,11 +251,41 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 			} else {
 				// If no provider ID, try to use the LoadBalancer's zone as fallback
 				r.Log.Info("Node has no provider ID, using LoadBalancer zone", "node", node.Name, "zone", lb.Spec.Zone)
+				// Without provider ID, we can't determine MIG membership
+				allNodesInMIG = false
 				nodeInfos = append(nodeInfos, gcp.NodeInfo{
 					Name: node.Name,
 					Zone: lb.Spec.Zone,
 					// No MIG info available without provider ID
 				})
+			}
+		}
+
+		// NEW USE CASE: If ALL nodes are MIG-managed and Cilium is handling everything, skip operator intervention
+		if allNodesInMIG && len(nodeInfos) > 0 {
+			// Check if all nodes have MIG info
+			allHaveMIGInfo := true
+			for _, nodeInfo := range nodeInfos {
+				if nodeInfo.ManagedInstanceGroup == "" {
+					allHaveMIGInfo = false
+					break
+				}
+			}
+			
+			if allHaveMIGInfo {
+				r.Log.Info("All nodes are managed by instance groups and Cilium is managing the LoadBalancer",
+					"loadbalancer", lbName,
+					"nodeCount", len(nodeInfos),
+					"action", "Skipping operator intervention to avoid conflicts")
+				
+				// Return a minimal result with just the Cilium-provided IP
+				// The operator will not create or modify any GCP resources
+				return &gcp.LoadBalancerResult{
+					PublicIP:       ciliumLBIP,
+					BackendService: "cilium-managed",
+					ForwardingRule: "cilium-managed",
+					InstanceGroups: []string{"cilium-managed"},
+				}, nil
 			}
 		}
 
