@@ -1,13 +1,33 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: nginx
+  name: nginx
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nginx
+  template:
+    metadata:
+      labels:
+        app: nginx
+    spec:
+      containers:
+      - image: nginx
+        name: nginx
+---
 apiVersion: v1
 kind: Service
 metadata:
   name: my-service
   annotations:
     networking.gke.io/load-balancer-type: "Internal"
-    networking.gke.io/internal-load-balancer-subnet: "asia-southeast1-sub-1"
+    networking.gke.io/internal-load-balancer-subnet: "k8s-subnet"
     loadbalancer.io/expose: "true"
     loadbalancer.io/region: "asia-southeast1"
-    loadbalancer.io/zone: "asia-southeast1-b"
+    loadbalancer.io/zone: "asia-southeast1-a"
 spec:
   type: LoadBalancer
   selector:

@@ -76,4 +76,4 @@ curl -L --fail --remote-name-all https://github.com/cilium/cilium-cli/releases/d
 sha256sum --check cilium-linux-${CLI_ARCH}.tar.gz.sha256sum
 sudo tar xzvfC cilium-linux-${CLI_ARCH}.tar.gz /usr/local/bin
 rm cilium-linux-${CLI_ARCH}.tar.gz{,.sha256sum}
-sudo KUBECONFIG=/etc/kubernetes/admin.conf cilium install --version 1.17.5 --namespace kube-system --set ipam.mode=kubernetes --set kubeProxyReplacement=true --set routingMode=native --set ipv4NativeRoutingCIDR=${POD_CIDR_RANGE} --set enable-ipv4=true --set enable-ipv4-masquerade=false --set enable-ip-masq-agent=false
+sudo KUBECONFIG=/etc/kubernetes/admin.conf cilium install --version 1.17.5 --namespace kube-system --set ipam.mode=kubernetes --set kubeProxyReplacement=true --set routingMode=native --set ipv4NativeRoutingCIDR=${POD_CIDR_RANGE} --set enable-ipv4=true --set enable-ipv4-masquerade=false --set enable-ip-masq-agent=false --set kubeProxyReplacementHealthzBindAddr=0.0.0.0:10256

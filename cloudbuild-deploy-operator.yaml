@@ -29,9 +29,6 @@ steps:
         mkdir -p ~/.ssh
         gcloud compute ssh kub-m --zone=${_ZONE} --tunnel-through-iap --command="sudo cat /etc/kubernetes/admin.conf" > kube.conf
         gcloud compute ssh kub-m --zone=${_ZONE} --tunnel-through-iap --command="sudo cat /etc/kubernetes/admin.conf" > kube.conf
-        # cat kube.conf
-
-        # mkdir -p ~/.kube
 
         export GO_VERSION=1.22.3
         apt update && \
@@ -43,9 +40,6 @@ steps:
         # Add the Go binary to your PATH
         export PATH="/usr/local/go/bin:$$PATH"
 
-        # cat ~/.kube/config
-        # cat /builder/home/.kube/config
-        # cat kube.conf
         export KUBECONFIG=kube.conf
         kubectl get node
         make deploy IMG=${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:${_VERSION}
