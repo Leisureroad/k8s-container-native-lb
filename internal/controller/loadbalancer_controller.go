@@ -184,13 +184,9 @@ func (r *LoadBalancerReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		statusMessage = "Internal LoadBalancer is ready"
 	}
 
-	// Update all status fields before calling updateStatus
-	lb.Status.BackendService = result.BackendService
-	lb.Status.ForwardingRule = result.ForwardingRule
-	lb.Status.InstanceGroups = result.InstanceGroups
-	
 	// updateStatus will handle the actual status update, including retry logic
-	r.updateStatus(ctx, lb, "Ready", lbIP, statusMessage)
+	// Pass the result fields separately to avoid stale object issues
+	r.updateStatusWithResult(ctx, lb, "Ready", lbIP, statusMessage, result)
 
 	// No need to update service annotations as Cilium manages the IP allocation
 
@@ -641,7 +637,7 @@ func (r *LoadBalancerReconciler) getNodesForPods(ctx context.Context, pods []cor
 	return nodes, nil
 }
 
-func (r *LoadBalancerReconciler) updateStatus(ctx context.Context, lb *networkingv1alpha1.LoadBalancer, state, publicIP, message string) {
+func (r *LoadBalancerReconciler) updateStatusWithResult(ctx context.Context, lb *networkingv1alpha1.LoadBalancer, state, publicIP, message string, result *gcp.LoadBalancerResult) {
 	// Retry logic for status update to handle conflicts
 	maxRetries := 3
 	for i := 0; i < maxRetries; i++ {
@@ -656,16 +652,12 @@ func (r *LoadBalancerReconciler) updateStatus(ctx context.Context, lb *networkin
 		latestLB.Status.State = state
 		latestLB.Status.PublicIP = publicIP
 		latestLB.Status.LastUpdated = metav1.Now()
-		
-		// Preserve other status fields that might have been set
-		if lb.Status.BackendService != "" {
-			latestLB.Status.BackendService = lb.Status.BackendService
-		}
-		if lb.Status.ForwardingRule != "" {
-			latestLB.Status.ForwardingRule = lb.Status.ForwardingRule
-		}
-		if len(lb.Status.InstanceGroups) > 0 {
-			latestLB.Status.InstanceGroups = lb.Status.InstanceGroups
+
+		// Update fields from result if provided
+		if result != nil {
+			latestLB.Status.BackendService = result.BackendService
+			latestLB.Status.ForwardingRule = result.ForwardingRule
+			latestLB.Status.InstanceGroups = result.InstanceGroups
 		}
 
 		// Update conditions
@@ -713,6 +705,10 @@ func (r *LoadBalancerReconciler) updateStatus(ctx context.Context, lb *networkin
 		r.Log.Error(err, "Failed to update LoadBalancer status", "attempt", i+1)
 		return
 	}
+}
+
+func (r *LoadBalancerReconciler) updateStatus(ctx context.Context, lb *networkingv1alpha1.LoadBalancer, state, publicIP, message string) {
+	r.updateStatusWithResult(ctx, lb, state, publicIP, message, nil)
 }
 
 // SetupWithManager sets up the controller with the Manager.
