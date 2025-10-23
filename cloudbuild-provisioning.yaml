@@ -39,10 +39,17 @@ steps:
     - 'build'
     - '-t'
     - '${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:${_VERSION}'
-    - '--cache-from' # <-- This is the key flag
-    - '${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:latest'
     - '.'
     waitFor: ['Run gcloud and terraform']
+
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'Tag image'
+    dir: 'k8s-container-native-lb'
+    args:
+    - 'tag'
+    - '${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:${_VERSION}'
+    - '${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:latest'
+    waitFor: ['Build image']
 
 images:
 - '${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:${_VERSION}'

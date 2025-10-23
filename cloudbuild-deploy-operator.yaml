@@ -21,6 +21,15 @@ steps:
     - '.'
     waitFor: ['Clone Private Repo']
 
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'Tag image'
+    dir: 'k8s-container-native-lb'
+    args:
+    - 'tag'
+    - '${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:${_VERSION}'
+    - '${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:latest'
+    waitFor: ['Build image']
+
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
     id: 'Deploy operator'
     entrypoint: 'bash'
