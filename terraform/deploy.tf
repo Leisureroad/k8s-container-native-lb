@@ -110,43 +110,56 @@ resource "null_resource" "get_join_command" {
       envsubst < "${path.module}/worker-startup.sh" > tmp.sh && mv tmp.sh ${path.module}/worker-startup.sh
       echo "worker-startup.sh"
       cat ${path.module}/worker-startup.sh
+
+      gcloud compute instance-templates create kub-n-template \
+      --machine-type="e2-medium" \
+      --image="debian-11-bullseye-v20250812" \
+      --image-project="debian-cloud" \
+      --boot-disk-size="100GB" \
+      --boot-disk-auto-delete \
+      --subnet="${data.google_compute_subnetwork.k8s_subnet.id}" \
+      --scopes="cloud-platform" \
+      --shielded-secure-boot \
+      --tags="kub-n" \
+      --metadata-from-file=startup-script="./worker-startup.sh" \
+      --metadata=pod_cidr_range="${var.pod_cidr_range}",service_cidr_range="${var.service_cidr_range}"
     EOT
   }
 }
 
-resource "google_compute_instance_template" "worker_template" {
-  name_prefix  = "kub-n-"
-  machine_type = "e2-medium"
-  depends_on = [null_resource.get_join_command]
-
-  disk {
-    source_image = "debian-11-bullseye-v20250812"
-    auto_delete  = true
-    boot         = true
-    disk_size_gb = 100
-  }
-
-  network_interface {
-    subnetwork = google_compute_subnetwork.k8s_subnet.id
-  }
-
-  service_account {
-    email  = "${data.google_project.project.number}-compute@developer.gserviceaccount.com"
-    scopes = ["cloud-platform"]
-  }
-
-  shielded_instance_config {
-    enable_secure_boot = true
-  }
-
-  tags = ["kub-n"]
-
-  metadata = {
-    startup-script = file("${path.module}/worker-startup.sh")
-    pod_cidr_range = var.pod_cidr_range
-    service_cidr_range = var.service_cidr_range
-  }
-}
+#resource "google_compute_instance_template" "worker_template" {
+#  name_prefix  = "kub-n-"
+#  machine_type = "e2-medium"
+#  depends_on = [null_resource.get_join_command]
+#
+#  disk {
+#    source_image = "debian-11-bullseye-v20250812"
+#    auto_delete  = true
+#    boot         = true
+#    disk_size_gb = 100
+#  }
+#
+#  network_interface {
+#    subnetwork = google_compute_subnetwork.k8s_subnet.id
+#  }
+#
+#  service_account {
+#    email  = "${data.google_project.project.number}-compute@developer.gserviceaccount.com"
+#    scopes = ["cloud-platform"]
+#  }
+#
+#  shielded_instance_config {
+#    enable_secure_boot = true
+#  }
+#
+#  tags = ["kub-n"]
+#
+#  metadata = {
+#    startup-script = file("${path.module}/worker-startup.sh")
+#    pod_cidr_range = var.pod_cidr_range
+#    service_cidr_range = var.service_cidr_range
+#  }
+#}
 
 resource "google_compute_instance_group_manager" "workers" {
   name               = "kub-n-group"
@@ -155,7 +168,8 @@ resource "google_compute_instance_group_manager" "workers" {
   target_size        = 3
 
   version {
-    instance_template = google_compute_instance_template.worker_template.id
+    #instance_template = google_compute_instance_template.worker_template.id
+    instance_template="kub-n-template"
   }
 
   named_port {
