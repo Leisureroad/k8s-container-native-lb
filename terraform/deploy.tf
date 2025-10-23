@@ -48,13 +48,13 @@ resource "null_resource" "join_workers" {
 
   provisioner "local-exec" {
     command = <<EOT
-    until gcloud compute instances list --filter='name~kub-n' --project=${var.project_id} --format='get(name)' | xargs -I {} gcloud compute ssh {} --project=${var.project_id} --zone ${var.zone} --tunnel-through-iap --command="test -f /usr/bin/kubeadm" &> /dev/null; do echo "Waiting for worker nodes to be ready..."; sleep 60; done
+    worker_list=$(gcloud compute instances list --filter='name~kub-n' --project=${var.project_id} --format='get(name)')
+    echo "worker_list: $worker_list"
+    until gcloud compute instances list --filter='name~kub-n' --project=${var.project_id} --format='get(name)' | xargs -I {} gcloud compute ssh {} --project=${var.project_id} --zone ${var.zone} --tunnel-through-iap --command="test -f /usr/bin/kubeadm" &> /dev/null; do echo "Waiting for worker nodes to be ready..."; sleep 10; done
     join_command_str=$(cat /tmp/join_command.sh)
     api_server_endpoint=$(echo $join_command_str | awk '{print $3}')
     token=$(echo $join_command_str | awk '{print $5}')
     ca_cert_hash=$(echo $join_command_str | awk '{print $7}')
-
-    sleep 60
 
     for instance in $(gcloud compute instances list --filter='name~kub-n' --project=${var.project_id} --format='get(name)'); do
       if ! gcloud compute ssh kub-m --project=${var.project_id} --zone ${var.zone} --tunnel-through-iap --command="sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl get node $instance" &> /dev/null; then
