@@ -14,21 +14,11 @@ steps:
     dir: 'k8s-container-native-lb'
     args:
     - 'build'
-    - '-t'
-    - '${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:${_VERSION}'
-    - '--cache-from' # <-- This is the key flag
-    - '${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:latest'
+    - '--tag=${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:${_VERSION}'
+    - '--tag=${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:latest'
+    - '--cache-from=${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:latest'
     - '.'
     waitFor: ['Clone Private Repo']
-
-  - name: 'gcr.io/cloud-builders/docker'
-    id: 'Tag image'
-    dir: 'k8s-container-native-lb'
-    args:
-    - 'tag'
-    - '${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:${_VERSION}'
-    - '${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:latest'
-    waitFor: ['Build image']
 
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
     id: 'Deploy operator'
@@ -60,6 +50,7 @@ steps:
 
 images:
 - '${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:${_VERSION}'
+- '${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:latest'
 
 # This section makes the secret available as an environment variable
 availableSecrets:
