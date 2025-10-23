@@ -99,6 +99,17 @@ resource "null_resource" "get_join_command" {
         sleep 10
       done
       gcloud compute ssh kub-m --project=${var.project_id} --zone ${var.zone} --tunnel-through-iap --command="sudo kubeadm token create --print-join-command" > /tmp/join_command.sh
+   
+      export join_command_str=$(cat /tmp/join_command.sh)
+      export api_server_endpoint=$(echo $join_command_str | awk '{print $3}')
+      export token=$(echo $join_command_str | awk '{print $5}')
+      export ca_cert_hash=$(echo $join_command_str | awk '{print $7}')
+      export project_id=${var.project_id}
+      export zone=${var.zone}
+    
+      envsubst < "${path.module}/worker-startup.sh" > tmp.sh && mv tmp.sh ${path.module}/worker-startup.sh
+      echo "worker-startup.sh"
+      cat ${path.module}/worker-startup.sh
     EOT
   }
 }
@@ -129,21 +140,6 @@ resource "google_compute_instance_template" "worker_template" {
   }
 
   tags = ["kub-n"]
-
-  provisioner "local-exec" {
-    command = <<EOT
-      export join_command_str=$(cat /tmp/join_command.sh)
-      export api_server_endpoint=$(echo $join_command_str | awk '{print $3}')
-      export token=$(echo $join_command_str | awk '{print $5}')
-      export ca_cert_hash=$(echo $join_command_str | awk '{print $7}')
-      export project_id=${var.project_id}
-      export zone=${var.zone}
-    
-      envsubst < "${path.module}/worker-startup.sh" > tmp.sh && mv tmp.sh ${path.module}/worker-startup.sh
-      echo "worker-startup.sh"
-      cat ${path.module}/worker-startup.sh
-    EOT
-  }
 
   metadata = {
     startup-script = file("${path.module}/worker-startup.sh")
