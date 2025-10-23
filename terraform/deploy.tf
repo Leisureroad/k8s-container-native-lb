@@ -169,7 +169,7 @@ resource "google_compute_instance_group_manager" "workers" {
 
   version {
     #instance_template = google_compute_instance_template.worker_template.id
-    instance_template="kub-n-template"
+    instance_template="projects/${var.project_id}/global/instanceTemplates/kub-n-template"
   }
 
   named_port {
