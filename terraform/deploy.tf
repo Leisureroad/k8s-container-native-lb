@@ -107,7 +107,7 @@ resource "google_compute_instance_template" "worker_template" {
   name_prefix  = "kub-n-"
   machine_type = "e2-medium"
   depends_on = [null_resource.get_join_command]
-  
+
   disk {
     source_image = "debian-11-bullseye-v20250812"
     auto_delete  = true
@@ -139,7 +139,7 @@ resource "google_compute_instance_template" "worker_template" {
       export project_id=${var.project_id}
       export zone=${var.zone}
     
-      envsubst < "${path.module}/worker-startup.sh" > tmp.sh && mv tmp.sh ${path.module}/worker-startup.sh"
+      envsubst < "${path.module}/worker-startup.sh" > tmp.sh && mv tmp.sh ${path.module}/worker-startup.sh
       echo "worker-startup.sh"
       cat ${path.module}/worker-startup.sh
     EOT
