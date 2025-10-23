@@ -131,16 +131,17 @@ resource "google_compute_instance_template" "worker_template" {
 
     provisioner "local-exec" {
     command = <<EOT
-    export join_command_str=$(cat /tmp/join_command.sh)
-    export api_server_endpoint=$(echo $join_command_str | awk '{print $3}')
-    export token=$(echo $join_command_str | awk '{print $5}')
-    export ca_cert_hash=$(echo $join_command_str | awk '{print $7}')
-    export project_id=${var.project_id}
-    export zone=${var.zone}
-  
-    envsubst < "${path.module}/worker-startup.sh" > tmp.sh && mv tmp.sh ${path.module}/worker-startup.sh"
-    echo "worker-startup.sh"
-    cat ${path.module}/worker-startup.sh
+      export join_command_str=$(cat /tmp/join_command.sh)
+      export api_server_endpoint=$(echo $join_command_str | awk '{print $3}')
+      export token=$(echo $join_command_str | awk '{print $5}')
+      export ca_cert_hash=$(echo $join_command_str | awk '{print $7}')
+      export project_id=${var.project_id}
+      export zone=${var.zone}
+    
+      envsubst < "${path.module}/worker-startup.sh" > tmp.sh && mv tmp.sh ${path.module}/worker-startup.sh"
+      echo "worker-startup.sh"
+      cat ${path.module}/worker-startup.sh
+    EOT
   }
 
   metadata = {
