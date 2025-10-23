@@ -122,7 +122,8 @@ resource "null_resource" "get_join_command" {
       --shielded-secure-boot \
       --tags="kub-n" \
       --metadata-from-file=startup-script="./worker-startup.sh" \
-      --metadata=pod_cidr_range="${var.pod_cidr_range}",service_cidr_range="${var.service_cidr_range}"
+      --metadata=pod_cidr_range="${var.pod_cidr_range}",service_cidr_range="${var.service_cidr_range}" \
+      --network-interface=subnet="${google_compute_subnetwork.k8s_subnet.name},no-address"
     EOT
   }
 }
