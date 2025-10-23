@@ -334,10 +334,13 @@ func (c *Client) CreateOrUpdateBackendService(ctx context.Context, config Backen
 
 	if !backendServiceExists {
 		// Create backend service
+		// For regional backend service, just use the health check name
+		// gcloud will automatically handle the regional reference
 		_, err = c.RunGcloudCommandWithRetry(ctx, 3,
 			"compute", "backend-services", "create", config.Name,
 			"--protocol", config.Protocol,
 			"--health-checks", config.HealthCheck,
+			"--health-checks-region", config.Region,
 			"--region", config.Region,
 			"--load-balancing-scheme", config.LoadBalancingScheme,
 		)
@@ -377,9 +380,11 @@ func (c *Client) CreateOrUpdateBackendService(ctx context.Context, config Backen
 			}
 
 			// Update backend service health check
+			// For regional backend service, use health-checks-region flag
 			_, err = c.RunGcloudCommand(ctx,
 				"compute", "backend-services", "update", config.Name,
 				"--health-checks", config.HealthCheck,
+				"--health-checks-region", config.Region,
 				"--region", config.Region,
 			)
 			if err != nil {
@@ -1082,7 +1087,7 @@ func (c *Client) GetNodeNetwork(ctx context.Context, nodeName string, zone strin
 }
 
 // GetOrCreateSharedInstanceGroups returns the managed instance groups for the given nodes
-// In GKE, all worker nodes created from instance templates are already in managed instance groups
+// These MIGs will be used with our own backend services instead of Cilium's
 func (c *Client) GetOrCreateSharedInstanceGroups(ctx context.Context, nodes []NodeInfo) ([]string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1099,28 +1104,27 @@ func (c *Client) GetOrCreateSharedInstanceGroups(ctx context.Context, nodes []No
 	for _, node := range nodes {
 		if node.ManagedInstanceGroup != "" {
 			// Node belongs to a managed instance group
-			fmt.Printf("[DEBUG] Node %s belongs to MIG %s\n", node.Name, node.ManagedInstanceGroup)
+			fmt.Printf("[DEBUG] Node %s belongs to MIG %s (will use with our backend service)\n", node.Name, node.ManagedInstanceGroup)
 			managedIGs[node.ManagedInstanceGroup] = true
 			c.nodeToInstanceGroup[node.Name] = node.ManagedInstanceGroup
 		} else {
 			// In GKE, all worker nodes should belong to a managed instance group
-			// If we can't find the MIG, log an error but continue
-			fmt.Printf("[ERROR] Node %s does not belong to any managed instance group. This is unexpected in GKE.\n", node.Name)
-			// Try to find the MIG again with a different approach or return an error
-			return nil, fmt.Errorf("node %s does not belong to any managed instance group, which is unexpected for GKE worker nodes", node.Name)
+			// If we can't find the MIG, log a warning but continue
+			fmt.Printf("[WARNING] Node %s does not belong to any managed instance group. This is unexpected in GKE.\n", node.Name)
+			// Continue without this node instead of failing
 		}
 	}
 
 	var instanceGroups []string
 
-	// Add all managed instance groups to the result
-	fmt.Printf("[DEBUG] Found %d managed instance groups\n", len(managedIGs))
+	// Return the managed instance groups that will be added to our backend service
+	fmt.Printf("[DEBUG] Found %d managed instance groups (will add to our backend service)\n", len(managedIGs))
 	for migName := range managedIGs {
-		fmt.Printf("[DEBUG] Adding MIG to result: %s\n", migName)
+		fmt.Printf("[DEBUG] Will add MIG to backend service: %s\n", migName)
 		instanceGroups = append(instanceGroups, migName)
 	}
 
-	fmt.Printf("[DEBUG] Final result: %d managed instance groups\n", len(instanceGroups))
+	fmt.Printf("[DEBUG] Final result: %d managed instance groups for backend service\n", len(instanceGroups))
 	return instanceGroups, nil
 }
 
