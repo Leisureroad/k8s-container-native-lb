@@ -28,3 +28,20 @@ sudo sysctl -w net.bridge.bridge-nf-call-iptables=1
 # Disable ip_aliases in google-guest-agent
 sudo sed -i 's/ip_aliases = true/ip_aliases = false/' /etc/default/instance_configs.cfg
 sudo systemctl restart google-guest-agent
+
+cat <<EOF >> /tmp/kubeadm-join-config.yaml
+    apiVersion: kubeadm.k8s.io/v1beta3
+    kind: JoinConfiguration
+    discovery:
+      bootstrapToken:
+        apiServerEndpoint: ${api_server_endpoint}
+        token: ${token}
+        caCertHashes:
+        - ${ca_cert_hash}
+    nodeRegistration:
+      name: $(hostname)
+      kubeletExtraArgs:
+        cloud-provider: gce
+        provider-id: gce://${project_id}/${zone}/$(hostname)
+EOF
+sudo kubeadm join --config /tmp/kubeadm-join-config.yaml
