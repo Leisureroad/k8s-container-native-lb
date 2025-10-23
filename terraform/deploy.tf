@@ -117,7 +117,7 @@ resource "null_resource" "get_join_command" {
       --image-project="debian-cloud" \
       --boot-disk-size="100GB" \
       --boot-disk-auto-delete \
-      --subnet="${data.google_compute_subnetwork.k8s_subnet.id}" \
+      --subnet="${google_compute_subnetwork.k8s_subnet.id}" \
       --scopes="cloud-platform" \
       --shielded-secure-boot \
       --tags="kub-n" \
