@@ -106,7 +106,8 @@ resource "null_resource" "get_join_command" {
 resource "google_compute_instance_template" "worker_template" {
   name_prefix  = "kub-n-"
   machine_type = "e2-medium"
-
+  depends_on = [null_resource.get_join_command]
+  
   disk {
     source_image = "debian-11-bullseye-v20250812"
     auto_delete  = true
@@ -129,7 +130,7 @@ resource "google_compute_instance_template" "worker_template" {
 
   tags = ["kub-n"]
 
-    provisioner "local-exec" {
+  provisioner "local-exec" {
     command = <<EOT
       export join_command_str=$(cat /tmp/join_command.sh)
       export api_server_endpoint=$(echo $join_command_str | awk '{print $3}')
