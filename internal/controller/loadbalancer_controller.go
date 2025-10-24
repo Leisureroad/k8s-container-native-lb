@@ -650,7 +650,18 @@ func (r *LoadBalancerReconciler) updateStatusWithResult(ctx context.Context, lb 
 		// Get the latest version of the resource
 		latestLB := &networkingv1alpha1.LoadBalancer{}
 		if err := r.Get(ctx, client.ObjectKeyFromObject(lb), latestLB); err != nil {
+			if errors.IsNotFound(err) {
+				// Object was deleted, don't try to update status
+				r.Log.Info("LoadBalancer not found during status update, likely deleted")
+				return
+			}
 			r.Log.Error(err, "Failed to get latest LoadBalancer for status update")
+			return
+		}
+
+		// Don't update status if object is being deleted
+		if !latestLB.ObjectMeta.DeletionTimestamp.IsZero() {
+			r.Log.Info("LoadBalancer is being deleted, skipping status update")
 			return
 		}
 
