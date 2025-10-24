@@ -211,7 +211,7 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 		lbTypeStr = "Internal"
 	}
 	r.Log.Info("Modifying Cilium-managed LoadBalancer resources",
-		"loadbalancer", lbName,
+		"loadbalancer", fmt.Sprintf("%s/%s", lb.Namespace, lb.Name),
 		"ciliumIP", ciliumLBIP,
 		"type", lbTypeStr)
 
@@ -277,7 +277,7 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 			
 			if allHaveMIGInfo {
 				r.Log.Info("All nodes are managed by instance groups and Cilium is managing the LoadBalancer",
-					"loadbalancer", lbName,
+					"loadbalancer", fmt.Sprintf("%s/%s", lb.Namespace, lb.Name),
 					"nodeCount", len(nodeInfos),
 					"action", "Skipping operator intervention to avoid conflicts")
 				
@@ -428,16 +428,34 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 	if network == "" {
 		// Auto-detect network from the first node
 		if len(nodes) > 0 {
-			detectedNetwork, err := r.GCPClient.GetNodeNetwork(ctx, nodes[0].Name, lb.Spec.Zone)
+			// Parse provider ID to get actual instance name
+			var instanceName string
+			var zone string
+			if nodes[0].Spec.ProviderID != "" {
+				var parseErr error
+				zone, instanceName, parseErr = gcp.ParseProviderID(nodes[0].Spec.ProviderID)
+				if parseErr != nil {
+					r.Log.Error(parseErr, "Failed to parse provider ID for node", "node", nodes[0].Name, "providerID", nodes[0].Spec.ProviderID)
+					// Fall back to using node name and spec zone
+					instanceName = nodes[0].Name
+					zone = lb.Spec.Zone
+				}
+			} else {
+				// No provider ID, use node name and spec zone
+				instanceName = nodes[0].Name
+				zone = lb.Spec.Zone
+			}
+
+			detectedNetwork, err := r.GCPClient.GetNodeNetwork(ctx, instanceName, zone)
 			if err != nil {
 				// Log the error but continue with trying to use spec or fallback
 				r.Log.Error(err, "Failed to auto-detect network from node, will try spec or default",
-					"node", nodes[0].Name, "zone", lb.Spec.Zone)
+					"node", nodes[0].Name, "instance", instanceName, "zone", zone)
 				// If auto-detection fails and no network is specified, return error
 				return nil, fmt.Errorf("failed to auto-detect network from node %s and no network specified in spec: %w", nodes[0].Name, err)
 			}
 			network = detectedNetwork
-			r.Log.Info("Auto-detected network from node", "node", nodes[0].Name, "network", network)
+			r.Log.Info("Auto-detected network from node", "node", nodes[0].Name, "instance", instanceName, "network", network)
 		} else {
 			// No nodes available to detect network from
 			return nil, fmt.Errorf("no nodes available to auto-detect network and no network specified in spec")
