@@ -1,361 +1,574 @@
-# Kubernetes Container-Native Load Balancer Operator
+# Kubernetes LoadBalancer Operator for Cilium on GCP
 
-A Kubernetes operator that enhances Cilium-managed LoadBalancer services in GCP by adding container-native load balancing capabilities through shared instance groups and custom firewall rules.
+A Kubernetes operator that integrates Cilium-managed LoadBalancer services with Google Cloud Platform (GCP) infrastructure, supporting both Managed Instance Groups (MIGs) and unmanaged instances.
 
 ## Overview
 
-This operator works alongside Cilium CNI to provide enhanced load balancing features for Kubernetes services running on Google Cloud Platform. While Cilium handles the core load balancer provisioning (health checks, backend services, forwarding rules), this operator adds:
+This operator bridges Cilium's LoadBalancer IP allocation (LB-IPAM) with GCP's load balancing infrastructure. It automatically detects your infrastructure type and adapts:
 
-- **Shared Instance Group Management**: Automatically manages zone-based instance groups shared across services
-- **Container-Native Load Balancing**: Integrates with GCP's container-native load balancing for direct pod targeting
-- **Firewall Rule Management**: Creates and manages custom firewall rules for services
-- **Alias IP Configuration**: Manages pod CIDR alias IPs on GCE instances for container-native networking
+- **MIG-Managed Nodes**: Operator detects MIGs and lets Cilium handle all GCP resources (backend services, forwarding rules)
+- **Unmanaged Nodes**: Operator creates and manages GCP resources (instance groups, backend services, forwarding rules)
+- **Mixed Environments**: Automatically handles nodes transitioning between managed and unmanaged states
 
 ## Architecture
 
-```mermaid
-graph TB
-    subgraph "Kubernetes"
-        S[Service with Annotations]
-        LB[LoadBalancer CRD]
-        N[Nodes]
-    end
+### High-Level Flow
 
-    subgraph "Controllers"
-        SW[ServiceWatcher]
-        LBC[LoadBalancer Controller]
-        AIC[AliasIPConfig Controller]
-    end
-
-    subgraph "GCP Resources"
-        subgraph "Cilium Managed"
-            HC[Health Checks]
-            BS[Backend Services]
-            FR[Forwarding Rules]
-        end
-
-        subgraph "Operator Managed"
-            IG[Shared Instance Groups<br/>k8s-ig-zone]
-            FW[Firewall Rules]
-            AI[Alias IPs]
-        end
-    end
-
-    S -->|Creates| SW
-    SW -->|Creates| LB
-    LB -->|Reconciles| LBC
-    LBC -->|Discovers| BS
-    LBC -->|Updates with| IG
-    LBC -->|Creates| FW
-    N -->|Configures| AIC
-    AIC -->|Manages| AI
+```
+┌─────────────────┐
+│  User creates   │
+│  Service with   │
+│  annotations    │
+└────────┬────────┘
+         │
+         v
+┌─────────────────────────────────────────────────────────┐
+│           ServiceWatcher (watches Services)             │
+│  • Detects loadbalancer.io/expose="true"              │
+│  • Waits for Cilium to allocate IP (LB-IPAM)          │
+│  • Creates LoadBalancer CR                             │
+└────────┬────────────────────────────────────────────────┘
+         │
+         v
+┌─────────────────────────────────────────────────────────┐
+│      LoadBalancerReconciler (reconciles LB CRs)        │
+│                                                         │
+│  Decision Tree:                                        │
+│  1. Check node infrastructure type                     │
+│     ├─ All nodes in MIGs? → Skip GCP resource creation│
+│     │   • Return cilium-managed status                │
+│     │   • Cilium handles everything                   │
+│     └─ Unmanaged nodes? → Create GCP resources        │
+│         • Create unmanaged instance groups             │
+│         • Create backend service                       │
+│         • Create forwarding rule                       │
+│         • Create firewall rules                        │
+└─────────────────────────────────────────────────────────┘
 ```
 
-## Key Features
+### Component Architecture
 
-### 🔄 Cilium Integration
-- Works exclusively with Cilium-managed LoadBalancer services
-- Discovers and enhances existing Cilium backend services
-- Waits for Cilium to allocate IPs before proceeding
+```mermaid
+graph TB
+    subgraph "Kubernetes Cluster"
+        SVC[Service<br/>type: LoadBalancer]
+        LBCR[LoadBalancer CR]
+        PODS[Pods]
+        NODES[Nodes]
+    end
 
-### 📦 Shared Instance Groups
-- Creates zone-based shared instance groups (`k8s-ig-<zone>`)
-- Multiple services share the same instance groups for efficiency
-- Automatic node membership management
-- Tracks service usage for safe cleanup
+    subgraph "Operator Controllers"
+        SW[ServiceWatcher]
+        LBR[LoadBalancer<br/>Reconciler]
+        IGC[InstanceGroup<br/>Cleanup]
+    end
 
-### 🛡️ Firewall Management
-- Creates custom firewall rules per service
-- Supports source IP ranges and target tags
-- Handles both internal and external load balancers
+    subgraph "Cilium"
+        LBIPAM[LB-IPAM]
+        CILBS[Backend Service<br/>Manager]
+        CILFR[Forwarding Rule<br/>Manager]
+    end
 
-### 🌐 Container-Native Networking
-- Manages alias IP ranges for pod CIDRs
-- Enables direct pod-to-pod communication
-- Integrates with Cilium's IPAM
+    subgraph "GCP - MIG Scenario"
+        MIG[Managed Instance<br/>Groups]
+        CILGCP[Cilium-Created<br/>GCP Resources]
+    end
 
-## Prerequisites
+    subgraph "GCP - Unmanaged Scenario"
+        UIG[Unmanaged Instance<br/>Groups k8s-ig-*]
+        BS[Backend Service]
+        FR[Forwarding Rule]
+        FW[Firewall Rules]
+    end
 
-- Kubernetes cluster (v1.19+) running on GCP
-- **Cilium CNI** installed and managing LoadBalancer services
-- Go 1.21+ (for development)
-- `gcloud` CLI configured with appropriate permissions
-- GCP service account with the following roles:
-  - `roles/compute.instanceAdmin`
-  - `roles/compute.networkAdmin`
-  - `roles/compute.securityAdmin`
+    SVC -->|1. Watches| SW
+    SW -->|2. Waits for IP| LBIPAM
+    LBIPAM -->|3. Allocates IP| SVC
+    SW -->|4. Creates| LBCR
+    LBCR -->|5. Reconciles| LBR
+
+    LBR -->|MIG Detection| NODES
+    LBR -.->|All MIGs?| CILBS
+    CILBS -.->|Creates| CILGCP
+    CILGCP -.->|Uses| MIG
+
+    LBR -->|Unmanaged?| UIG
+    UIG -->|Adds nodes| NODES
+    LBR -->|Creates| BS
+    LBR -->|Creates| FR
+    LBR -->|Creates| FW
+
+    IGC -->|Cleans up unused| UIG
+```
+
+## Key Controllers
+
+### 1. ServiceWatcher
+**Purpose**: Watches Kubernetes Services and creates LoadBalancer CRs
+
+**Flow**:
+1. Watches for Services with `loadbalancer.io/expose="true"`
+2. Detects if Internal or External LB based on `networking.gke.io/load-balancer-type`
+3. Waits for Cilium LB-IPAM to allocate an IP address
+4. Creates/updates `LoadBalancer` custom resource
+5. Handles service deletion by cleaning up LoadBalancer CRs
+
+**Key Logic**:
+- For Internal LBs: Requires `networking.gke.io/internal-load-balancer-subnet` annotation
+- Sets `loadbalancer.io/cilium-managed="true"` on LoadBalancer CR
+- Stores Cilium-allocated IP in `loadbalancer.io/cilium-lb-ip` annotation
+
+### 2. LoadBalancerReconciler
+**Purpose**: Reconciles LoadBalancer CRs and manages GCP infrastructure
+
+**Decision Logic**:
+
+```
+START
+  │
+  ├─ Check: All nodes in MIGs?
+  │   ├─ YES → Return early with "cilium-managed" status
+  │   │        (Cilium handles all GCP resources)
+  │   │
+  │   └─ NO → Continue to manage GCP resources
+  │       │
+  │       ├─ Create/update unmanaged instance groups (k8s-ig-<zone>)
+  │       ├─ Check if Cilium backend service exists
+  │       │   ├─ YES & all MIGs → Use Cilium's backend service
+  │       │   └─ NO or mixed → Create operator-managed backend service
+  │       │
+  │       ├─ Create forwarding rule (use Cilium IP if available)
+  │       ├─ Create firewall rules for node ports
+  │       └─ Update LoadBalancer CR status
+```
+
+**MIG Detection**:
+- Queries GCP API: `GetInstanceManagedInstanceGroup()` for each node
+- If ALL nodes return a MIG name → Full Cilium mode
+- If SOME/NO nodes in MIGs → Operator-managed mode
+
+### 3. InstanceGroupCleanupReconciler
+**Purpose**: Periodic cleanup of unused instance groups
+
+**Flow**:
+1. Runs on a schedule (periodic reconciliation)
+2. Lists all `k8s-ig-*` instance groups
+3. Checks which services are using each group
+4. Deletes groups with no active service usage
 
 ## Installation
 
-### Using Helm (Recommended)
+### Prerequisites
+
+- Kubernetes cluster v1.28+ on GCP
+- **Cilium CNI** v1.15+ with LB-IPAM enabled
+- Nodes running on GCE instances (MIG or unmanaged)
+- GCP service account with permissions:
+  - `compute.instances.*`
+  - `compute.instanceGroups.*`
+  - `compute.backendServices.*`
+  - `compute.forwardingRules.*`
+  - `compute.firewalls.*`
+  - `compute.healthChecks.*`
+
+### Setup GCP Project
 
 ```bash
-helm repo add k8s-container-native-lb https://your-helm-repo
-helm install container-native-lb k8s-container-native-lb/operator \
-  --namespace kube-system \
-  --set gcp.project="your-project-id" \
-  --set gcp.region="us-central1" \
-  --set gcp.zone="us-central1-a"
+export PROJECT_ID="your-project-id"
+export REGION="asia-southeast1"
+export ZONE="asia-southeast1-a"
+
+gcloud config set project $PROJECT_ID
+
+# Enable required APIs
+gcloud services enable \
+  compute.googleapis.com \
+  cloudresourcemanager.googleapis.com \
+  servicenetworking.googleapis.com \
+  cloudbuild.googleapis.com \
+  artifactregistry.googleapis.com
+
+# Grant permissions to default compute service account
+export PROJECT_NUMBER=$(gcloud projects describe $PROJECT_ID --format="value(projectNumber)")
+export GCE_SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
+
+gcloud projects add-iam-policy-binding $PROJECT_ID \
+  --member="serviceAccount:$GCE_SA" \
+  --role="roles/compute.instanceAdmin.v1"
+
+gcloud projects add-iam-policy-binding $PROJECT_ID \
+  --member="serviceAccount:$GCE_SA" \
+  --role="roles/compute.networkAdmin"
 ```
 
-### Using Manifests
+### Deploy Infrastructure
 
 ```bash
-# Clone the repository
-git clone https://gitlab.com/google-cloud-ce/googlers/liufan/k8s-container-native-lb.git
-cd k8s-container-native-lb
+# Create VPC, subnet, and Kubernetes cluster
+gcloud builds submit \
+  --config=cloudbuild-provisioning.yaml \
+  --region=$REGION \
+  --project=$PROJECT_ID
 
-# Install CRDs
-kubectl apply -f config/crd/bases/
+# Build and deploy the operator
+gcloud builds submit \
+  --config=cloudbuild-deploy-operator.yaml \
+  --region=$REGION \
+  --project=$PROJECT_ID
+```
 
-# Deploy the operator
-export GCP_PROJECT_ID="your-project-id"
-export GCP_REGION="us-central1"
-export GCP_ZONE="us-central1-a"
-envsubst < config/manager/manager.yaml | kubectl apply -f -
+### Configure Cilium LB-IPAM
+
+Create an IP pool for Cilium to allocate LoadBalancer IPs:
+
+```yaml
+apiVersion: cilium.io/v2alpha1
+kind: CiliumLoadBalancerIPPool
+metadata:
+  name: internal-pool
+spec:
+  blocks:
+  - cidr: 10.168.0.100/28  # Adjust to your VPC range
+```
+
+For L2 announcements (if needed):
+
+```yaml
+apiVersion: cilium.io/v2alpha1
+kind: CiliumL2AnnouncementPolicy
+metadata:
+  name: l2-policy
+spec:
+  serviceSelector:
+    matchLabels: {}
+  nodeSelector:
+    matchLabels: {}
+  interfaces:
+  - ^ens.*
+  - ^eth.*
+  loadBalancerIPs: true
 ```
 
 ## Usage
 
-### Step 1: Enable Cilium LoadBalancer Management
+### Creating a LoadBalancer Service
 
-Ensure Cilium is configured to manage LoadBalancer services:
-
-```yaml
-# cilium-config.yaml
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: cilium-config
-  namespace: kube-system
-data:
-  enable-l7-proxy: "true"
-  enable-ipv4: "true"
-  ipam: "kubernetes"
-  k8s-require-ipv4-pod-cidr: "true"
-  loadbalancer-mode: "dsr"  # or "snat"
-```
-
-### Step 2: Create a LoadBalancer Service
-
-Annotate your service to enable container-native load balancing:
+#### Internal LoadBalancer Example
 
 ```yaml
 apiVersion: v1
 kind: Service
 metadata:
-  name: my-app
-  namespace: default
+  name: my-internal-service
   annotations:
-    # Required: Enable load balancer creation
+    # Required: Enable the operator
     loadbalancer.io/expose: "true"
+    loadbalancer.io/cilium-managed: "true"
 
-    # Optional: Specify region and zone
-    loadbalancer.io/region: "us-central1"
-    loadbalancer.io/zone: "us-central1-a"
-
-    # Optional: Firewall configuration
-    loadbalancer.io/source-ranges: "10.0.0.0/8,172.16.0.0/12"
-    loadbalancer.io/tags: "web-server,api"
-
-    # For Internal Load Balancer
+    # Required for Internal LB
     networking.gke.io/load-balancer-type: "Internal"
-    networking.gke.io/internal-load-balancer-subnet: "my-subnet"
+    networking.gke.io/internal-load-balancer-subnet: "k8s-subnet"
+
+    # Optional: Specify region/zone
+    loadbalancer.io/region: "asia-southeast1"
+    loadbalancer.io/zone: "asia-southeast1-a"
 spec:
   type: LoadBalancer
+  loadBalancerClass: io.cilium/l2-announcer  # Bypass GCE cloud provider
   selector:
-    app: my-app
+    app: nginx
   ports:
-  - port: 80
-    targetPort: 8080
+  - port: 8080
+    targetPort: 80
     protocol: TCP
 ```
 
-### Step 3: Monitor LoadBalancer Creation
+#### External LoadBalancer Example
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: my-external-service
+  annotations:
+    loadbalancer.io/expose: "true"
+    loadbalancer.io/cilium-managed: "true"
+    loadbalancer.io/region: "asia-southeast1"
+    loadbalancer.io/zone: "asia-southeast1-a"
+spec:
+  type: LoadBalancer
+  loadBalancerClass: io.cilium/l2-announcer
+  selector:
+    app: nginx
+  ports:
+  - port: 80
+    targetPort: 80
+    protocol: TCP
+```
+
+### Monitoring LoadBalancer Status
 
 ```bash
-# Watch for LoadBalancer resource creation
-kubectl get loadbalancers -w
+# Check service external IP (allocated by Cilium)
+kubectl get svc my-internal-service
+NAME                  TYPE           CLUSTER-IP      EXTERNAL-IP   PORT(S)
+my-internal-service   LoadBalancer   172.16.1.101    10.168.0.96   8080:30455/TCP
 
-# Check status
-kubectl describe loadbalancer lb-my-app
+# Check LoadBalancer CR
+kubectl get loadbalancer
+NAME                   STATE   PUBLIC-IP     BACKEND-SERVICE                    AGE
+lb-my-internal-service Ready   10.168.0.96   cilium-managed                     5m
 
-# View the allocated IP
-kubectl get service my-app -o jsonpath='{.status.loadBalancer.ingress[0].ip}'
+# View detailed status
+kubectl get loadbalancer lb-my-internal-service -o yaml
 ```
 
 ## Configuration
 
-### Operator Configuration
-
-The operator can be configured via command-line flags or environment variables:
-
-| Flag | Environment Variable | Description | Default |
-|------|---------------------|-------------|---------|
-| `--gcp-project` | `GCP_PROJECT_ID` | GCP Project ID | Auto-detected |
-| `--gcp-region` | `GCP_REGION` | Default GCP region | `us-central1` |
-| `--gcp-zone` | `GCP_ZONE` | Default GCP zone | `us-central1-a` |
-| `--metrics-bind-address` | - | Metrics endpoint | `:8080` |
-| `--health-probe-bind-address` | - | Health probe endpoint | `:8081` |
-| `--leader-elect` | - | Enable leader election | `true` |
-
 ### Service Annotations
 
-| Annotation | Description | Required | Default |
+| Annotation | Description | Required | Example |
 |------------|-------------|----------|---------|
-| `loadbalancer.io/expose` | Enable load balancer creation | Yes | `false` |
-| `loadbalancer.io/region` | GCP region for resources | No | Operator default |
-| `loadbalancer.io/zone` | GCP zone for resources | No | Operator default |
-| `loadbalancer.io/source-ranges` | Comma-separated allowed CIDRs | No | `0.0.0.0/0` |
-| `loadbalancer.io/tags` | Comma-separated firewall target tags | No | None |
-| `networking.gke.io/load-balancer-type` | Set to "Internal" for ILB | No | External |
-| `networking.gke.io/internal-load-balancer-subnet` | Subnet for Internal LB | No | Auto |
+| `loadbalancer.io/expose` | Enable operator management | **Yes** | `"true"` |
+| `loadbalancer.io/cilium-managed` | Mark as Cilium-managed | **Yes** | `"true"` |
+| `loadbalancer.io/region` | GCP region | No | `"asia-southeast1"` |
+| `loadbalancer.io/zone` | GCP zone (for metadata) | No | `"asia-southeast1-a"` |
+| `networking.gke.io/load-balancer-type` | LB type | No | `"Internal"` or empty |
+| `networking.gke.io/internal-load-balancer-subnet` | Subnet for ILB | For Internal | `"k8s-subnet"` |
 
-## Advanced Features
+### Operator Environment Variables
 
-### Alias IP Configuration
+Configure via the operator deployment:
 
-The operator automatically manages alias IPs for container-native networking:
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `GCP_PROJECT_ID` | GCP Project ID | Auto-detected from metadata |
+| `GCP_REGION` | Default region | `us-central1` |
+| `GCP_ZONE` | Default zone | `us-central1-a` |
 
+## How It Works
+
+### Scenario 1: All Nodes in MIGs (Production)
+
+```
+1. User creates Service with loadbalancer.io/expose="true"
+2. ServiceWatcher waits for Cilium to allocate IP
+3. ServiceWatcher creates LoadBalancer CR
+4. LoadBalancerReconciler detects all nodes are in MIGs
+5. Reconciler returns early with "cilium-managed" status
+6. Cilium creates:
+   - Backend service pointing to MIG
+   - Health checks
+   - Forwarding rule with Cilium-allocated IP
+7. LoadBalancer CR status shows: cilium-managed
+```
+
+**GCP Resources Created**: All managed by Cilium
+- Backend Service: `<cilium-generated-name>`
+- Forwarding Rule: `<cilium-generated-name>`
+- Health Checks: Cilium-managed
+
+### Scenario 2: Unmanaged Nodes (Development/Testing)
+
+```
+1. User creates Service with loadbalancer.io/expose="true"
+2. ServiceWatcher waits for Cilium to allocate IP
+3. ServiceWatcher creates LoadBalancer CR
+4. LoadBalancerReconciler detects unmanaged nodes
+5. Reconciler creates:
+   - Unmanaged instance groups (k8s-ig-<zone>)
+   - Backend service (<namespace>-<service>-backend)
+   - Forwarding rule (uses Cilium IP)
+   - Firewall rules
+6. LoadBalancer CR status shows: Ready with GCP resource names
+```
+
+**GCP Resources Created**: Operator-managed
+- Instance Groups: `k8s-ig-asia-southeast1-a`, etc.
+- Backend Service: `default-my-service-backend`
+- Forwarding Rule: `default-my-service-forwarding-rule`
+- Firewall Rules: `default-my-service-allow-<port>`
+
+## Troubleshooting
+
+### Service Stuck in Pending
+
+**Symptom**: `kubectl get svc` shows `<pending>` for EXTERNAL-IP
+
+**Diagnosis**:
+```bash
+# 1. Check if Cilium LB-IPAM is configured
+kubectl get ciliumloadbalancerippools
+
+# 2. Check Cilium logs
+kubectl logs -n kube-system -l k8s-app=cilium | grep -i "loadbalancer\|ipam"
+
+# 3. Check operator logs
+kubectl logs -n k8s-lb-operator-system -l control-plane=controller-manager | grep -i "my-service"
+```
+
+**Solution**: Create CiliumLoadBalancerIPPool (see Installation section)
+
+### "Instance Not Found" Errors from GCE Cloud Provider
+
+**Symptom**: Events show `Error syncing load balancer: failed to ensure load balancer: instance not found`
+
+**Root Cause**: kube-controller-manager with `--cloud-provider=gce` is conflicting
+
+**Solution**: Use `loadBalancerClass` to bypass GCE provider:
 ```yaml
-apiVersion: networking.io/v1alpha1
-kind: AliasIPConfig
-metadata:
-  name: node-config
-  namespace: kube-system
 spec:
-  nodeName: "gke-cluster-1-pool-1-abcd1234"
-  aliasIPRanges:
-  - rangeName: "pods"
-    ipCIDRRange: "10.100.0.0/24"
+  type: LoadBalancer
+  loadBalancerClass: io.cilium/l2-announcer  # Add this line
 ```
 
-### Shared Instance Groups
+### MIG Detection Not Working
 
-Instance groups are automatically created and shared:
-- Named using pattern: `k8s-ig-<zone>`
-- Nodes are automatically added based on pod placement
-- Multiple services share the same instance groups
-- Cleanup handled by periodic reconciliation
+**Symptom**: Operator creating instance groups when nodes are in MIGs
 
-## Monitoring & Troubleshooting
-
-### Metrics
-
-The operator exposes Prometheus metrics on `:8080/metrics`:
-
+**Diagnosis**:
 ```bash
-# Key metrics
-container_native_lb_loadbalancer_total
-container_native_lb_instance_group_nodes
-container_native_lb_reconcile_duration_seconds
-container_native_lb_gcp_api_calls_total
+# Check node provider IDs
+kubectl get nodes -o custom-columns=NAME:.metadata.name,PROVIDER-ID:.spec.providerID
+
+# Check if instances are in MIGs
+gcloud compute instances list --format="table(name,zone)" | grep kub-n
 ```
 
-### Logs
+**Solution**: Ensure nodes have correct GCE provider IDs and instances exist in GCP
+
+### Operator Logs
 
 ```bash
-# View operator logs
-kubectl logs -n kube-system deployment/container-native-lb-operator -f
+# View all operator logs
+kubectl logs -n k8s-lb-operator-system -l control-plane=controller-manager -f
 
 # Filter by controller
-kubectl logs -n kube-system deployment/container-native-lb-operator -f | grep LoadBalancer
+kubectl logs -n k8s-lb-operator-system -l control-plane=controller-manager | grep "controllers.LoadBalancer"
 
-# Check events
-kubectl get events --field-selector reason=LoadBalancerCreated
+# Check for errors
+kubectl logs -n k8s-lb-operator-system -l control-plane=controller-manager | grep ERROR
 ```
-
-### Common Issues
-
-1. **LoadBalancer stuck in Pending**
-   ```bash
-   # Check if Cilium has allocated an IP
-   kubectl get service <service-name> -o yaml | grep -A5 status
-
-   # Check operator logs for errors
-   kubectl logs -n kube-system deployment/container-native-lb-operator | grep ERROR
-   ```
-
-2. **Instance groups not updating**
-   ```bash
-   # List instance groups
-   gcloud compute instance-groups list --filter="name:k8s-ig-*"
-
-   # Check members
-   gcloud compute instance-groups list-instances k8s-ig-<zone> --zone=<zone>
-   ```
-
-3. **Firewall rules not created**
-   ```bash
-   # List firewall rules
-   gcloud compute firewall-rules list --filter="name:<namespace>-lb-*"
-   ```
-
-## Architecture Documentation
-
-For detailed architecture and design decisions, see:
-- [Architecture Diagram](docs/architecture-diagram.md)
-- [Cilium Integration Guide](docs/CILIUM_INTEGRATION.md)
-- [Shared Instance Groups Design](docs/SHARED_INSTANCE_GROUPS.md)
 
 ## Development
 
-### Building from Source
+### Local Development
 
 ```bash
 # Clone repository
 git clone https://gitlab.com/google-cloud-ce/googlers/liufan/k8s-container-native-lb.git
 cd k8s-container-native-lb
 
-# Build binary
-make build
+# Install dependencies
+go mod download
 
 # Run tests
 make test
 
-# Build container image
-make docker-build IMG=gcr.io/my-project/container-native-lb:dev
-
-# Deploy to cluster
-make deploy IMG=gcr.io/my-project/container-native-lb:dev
-```
-
-### Running Locally
-
-```bash
-# Set up kubeconfig
+# Run locally (requires kubeconfig and GCP credentials)
 export KUBECONFIG=~/.kube/config
-
-# Set GCP credentials
 export GOOGLE_APPLICATION_CREDENTIALS=/path/to/service-account.json
-export GCP_PROJECT_ID="your-project"
-
-# Run operator locally
 make run
 ```
 
+### Building and Deploying
+
+```bash
+# Build Docker image
+make docker-build IMG=<registry>/k8s-lb-operator:v0.1.11
+
+# Push image
+docker push <registry>/k8s-lb-operator:v0.1.11
+
+# Deploy to cluster
+make deploy IMG=<registry>/k8s-lb-operator:v0.1.11
+```
+
+## API Reference
+
+### LoadBalancer CRD
+
+```yaml
+apiVersion: networking.io/v1alpha1
+kind: LoadBalancer
+metadata:
+  name: lb-my-service
+  namespace: default
+  annotations:
+    loadbalancer.io/cilium-managed: "true"
+    loadbalancer.io/cilium-lb-ip: "10.168.0.96"
+spec:
+  serviceName: my-service
+  serviceNamespace: default
+  loadBalancerType: Internal  # or External
+  region: asia-southeast1
+  zone: asia-southeast1-a
+  network: k8s-vpc
+  subnetwork: k8s-subnet
+  ports:
+  - port: 8080
+    nodePort: 30455
+    protocol: TCP
+  firewallRules:
+    sourceRanges:
+    - 10.0.0.0/8
+    tags:
+    - allow-health-check
+status:
+  state: Ready
+  publicIP: 10.168.0.96
+  backendService: cilium-managed  # or actual backend service name
+  forwardingRule: cilium-managed   # or actual forwarding rule name
+  instanceGroups:
+  - cilium-managed  # or k8s-ig-asia-southeast1-a
+  lastUpdated: "2025-10-24T05:00:00Z"
+  conditions:
+  - type: Ready
+    status: "True"
+    lastTransitionTime: "2025-10-24T05:00:00Z"
+    reason: Ready
+    message: "Internal LoadBalancer is ready"
+```
+
+## Architecture Decisions
+
+### Why Cilium Integration?
+
+1. **IP Management**: Cilium LB-IPAM handles IP allocation and L2 announcements
+2. **Flexibility**: Works with both MIG and unmanaged infrastructures
+3. **Efficiency**: Avoids duplicate GCP resource creation in MIG scenarios
+4. **Simplicity**: Single operator handles multiple deployment patterns
+
+### Why Detect MIGs?
+
+1. **Production Optimization**: In MIG environments, Cilium+GCP integration is optimal
+2. **Development Flexibility**: For dev/test with unmanaged nodes, operator fills the gap
+3. **Gradual Migration**: Supports transitioning from unmanaged to MIG deployments
+
+### Shared Instance Groups
+
+- **Why**: Reduces GCP resource proliferation (one group per zone vs per service)
+- **How**: Reference counting tracks which services use each group
+- **Cleanup**: Periodic reconciliation removes unused groups
+
 ## Contributing
 
+Contributions welcome! Please:
+
 1. Fork the repository
-2. Create your feature branch (`git checkout -b feature/amazing-feature`)
-3. Make your changes and add tests
-4. Run tests (`make test`)
-5. Commit your changes (`git commit -am 'Add amazing feature'`)
-6. Push to the branch (`git push origin feature/amazing-feature`)
-7. Create a Merge Request
+2. Create a feature branch
+3. Make changes with tests
+4. Run `make test`
+5. Submit a merge request
 
 ## License
 
 Copyright 2024.
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
+Licensed under the Apache License, Version 2.0.
+See [LICENSE](LICENSE) for details.
 
-    http://www.apache.org/licenses/LICENSE-2.0
+## Related Projects
 
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+- [Cilium](https://cilium.io/) - eBPF-based networking and load balancing
+- [cloud-provider-gcp](https://github.com/kubernetes/cloud-provider-gcp) - Official GCP cloud provider
