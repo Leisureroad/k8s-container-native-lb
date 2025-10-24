@@ -188,3 +188,10 @@ type FirewallLogConfig struct {
 	Enable   bool   `json:"enable,omitempty"`
 	Metadata string `json:"metadata,omitempty"`
 }
+
+// NodeInfo contains information about a node
+type NodeInfo struct {
+	Name string
+	Zone string
+	ManagedInstanceGroup string // Name of the managed instance group if the node belongs to one
+}

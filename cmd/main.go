@@ -104,7 +104,7 @@ func main() {
 	}
 	if gcpProjectID == "" {
 		// Try to get project ID from metadata service or gcloud config
-		projectID, err := controller.GetProjectID()
+		projectID, err := gcp.GetProjectID()
 		if err != nil {
 			setupLog.Error(err, "Failed to get GCP project ID")
 			os.Exit(1)
@@ -232,8 +232,9 @@ func main() {
 	// Setup AliasIPConfig controller
 	setupLog.Info("Setting up AliasIPConfig controller")
 	if err := (&controller.AliasIPConfigReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		Client:    mgr.GetClient(),
+		Scheme:    mgr.GetScheme(),
+		GCPClient: gcpClient,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "AliasIPConfig")
 		os.Exit(1)
@@ -243,10 +244,10 @@ func main() {
 	// Setup LoadBalancer controller
 	setupLog.Info("Setting up LoadBalancer controller")
 	if err := (&controller.LoadBalancerReconciler{
-		Client:    mgr.GetClient(),
-		Log:       ctrl.Log.WithName("controllers").WithName("LoadBalancer"),
-		Scheme:    mgr.GetScheme(),
-		GCPClient: gcpClient,
+		Client:               mgr.GetClient(),
+		Log:                  ctrl.Log.WithName("controllers").WithName("LoadBalancer"),
+		Scheme:               mgr.GetScheme(),
+		GCPClient:            gcpClient,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "LoadBalancer")
 		os.Exit(1)

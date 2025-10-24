@@ -1,0 +1,7 @@
+project_id = "project-alchemy-demo-fliu"
+region     = "asia-southeast1"
+zone       = "asia-southeast1-a"
+vpc_cidr_range = "10.168.0.0/24"
+pod_cidr_range = "192.168.0.0/21"
+service_cidr_range = "172.16.0.0/21"
+worker_pool_name = "k8s-worker-pool"

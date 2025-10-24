@@ -1,7 +1,7 @@
 # This rule is not used by the project k8s-lb-operator itself.
 # It is provided to allow the cluster admin to help manage permissions for users.
 #
-# Grants permissions to create, update, and delete resources within the network.network.k8s.io.
+# Grants permissions to create, update, and delete resources within the network.k8s.io.
 # This role is intended for users who need to manage these resources
 # but should not control RBAC or manage permissions for others.
 
@@ -14,7 +14,7 @@ metadata:
   name: aliasipconfig-editor-role
 rules:
 - apiGroups:
-  - network.network.k8s.io
+  - network.k8s.io
   resources:
   - aliasipconfigs
   verbs:
@@ -26,7 +26,7 @@ rules:
   - update
   - watch
 - apiGroups:
-  - network.network.k8s.io
+  - network.k8s.io
   resources:
   - aliasipconfigs/status
   verbs:
