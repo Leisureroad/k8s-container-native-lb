@@ -137,6 +137,12 @@ func (r *LoadBalancerReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			lb.Annotations["loadbalancer.io/cilium-lb-ip"] = ciliumLBIP
 			if err := r.Update(ctx, lb); err != nil {
 				log.Error(err, "Failed to update LoadBalancer annotation with new Cilium IP")
+				return ctrl.Result{RequeueAfter: 5 * time.Second}, err
+			}
+			// After updating, refetch the object to get the latest version
+			if err := r.Get(ctx, req.NamespacedName, lb); err != nil {
+				log.Error(err, "Failed to refetch LoadBalancer after annotation update")
+				return ctrl.Result{RequeueAfter: 5 * time.Second}, err
 			}
 		}
 	}
