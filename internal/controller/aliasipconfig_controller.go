@@ -225,12 +225,12 @@ func (r *AliasIPConfigReconciler) handleNodeDeletion(ctx context.Context, nodeNa
 		return ctrl.Result{}, err
 	}
 
-	logger.Info("Removing alias IP from GCE instance", "instance", instanceName)
-	// To remove the alias IP, we update the instance with an empty alias for the given range.
-	if err := r.runGcloudCommand(ctx, zone, instanceName, config.Spec.IPAliasRangeName, ""); err != nil {
-		logger.Error(err, "Failed to remove alias IP")
-		return ctrl.Result{}, err
-	}
+	// logger.Info("Removing alias IP from GCE instance", "instance", instanceName)
+	// // To remove the alias IP, we update the instance with an empty alias for the given range.
+	// if err := r.runGcloudCommand(ctx, zone, instanceName, config.Spec.IPAliasRangeName, ""); err != nil {
+	// 	logger.Error(err, "Failed to remove alias IP")
+	// 	return ctrl.Result{}, err
+	// }
 
 	delete(config.Status.NodeStatus, nodeName)
 	if err := r.Status().Update(ctx, config); err != nil {
