@@ -35,11 +35,13 @@ echo -n "gldt-xkw-cw3n5_X_eYxBWzfa" | gcloud secrets create gitlab-deploy-token 
 ```
 
 # Create Image Repo in Artifacts Registry
+```
 gcloud artifacts repositories create $REPOSITORY \
     --repository-format=docker \
     --location=$REGION \
     --description="image repo" \
     --project=$PROJECT_ID
+```
 
 # Cluster provisioning and build
 ```
