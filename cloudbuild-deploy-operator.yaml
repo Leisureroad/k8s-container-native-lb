@@ -44,8 +44,8 @@ steps:
         export KUBECONFIG=kube.conf
         kubectl get node
         make deploy IMG=${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:${_VERSION}
-        kubectl apply -f aliasipconfig.yaml
-        kubectl apply -f cloud-provider-rbac.yaml
+        kubectl apply -f config/manager/aliasipconfig.yaml
+        kubectl apply -f config/manager/cloud-provider-rbac.yaml
     waitFor: ['Build image'] 
 
 images:
