@@ -1,4 +1,4 @@
-# Create a new project and set up environement 
+# Create a new project and set up environment 
 ```
 export PROJECT_ID=fliu-project-alchemy-demo
 gcloud projects create $PROJECT_ID
