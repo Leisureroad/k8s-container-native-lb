@@ -219,11 +219,11 @@ func (r *AliasIPConfigReconciler) handleNodeDeletion(ctx context.Context, nodeNa
 		return ctrl.Result{}, nil
 	}
 
-	zone, instanceName, err := gcp.ParseProviderID(nodeStatus.ProviderID)
-	if err != nil {
-		logger.Error(err, "Failed to parse ProviderID from status", "ProviderID", nodeStatus.ProviderID)
-		return ctrl.Result{}, err
-	}
+	// zone, instanceName, err := gcp.ParseProviderID(nodeStatus.ProviderID)
+	// if err != nil {
+	// 	logger.Error(err, "Failed to parse ProviderID from status", "ProviderID", nodeStatus.ProviderID)
+	// 	return ctrl.Result{}, err
+	// }
 
 	// logger.Info("Removing alias IP from GCE instance", "instance", instanceName)
 	// // To remove the alias IP, we update the instance with an empty alias for the given range.
