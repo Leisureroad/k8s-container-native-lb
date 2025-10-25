@@ -1138,11 +1138,8 @@ func (c *Client) HasUnmanagedInstanceGroups(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("failed to list instance groups: %w, output: %s", err, string(output))
 	}
 
-	// If we got any output, there are k8s-ig-* instance groups
-	trimmedOutput := strings.TrimSpace(string(output))
-	hasGroups := trimmedOutput != ""
-
 	// Always return false for now to debug - we'll see the actual output in logs
+	// TODO: After debugging, restore: return strings.TrimSpace(string(output)) != "", nil
 	return false, nil
 }
 
