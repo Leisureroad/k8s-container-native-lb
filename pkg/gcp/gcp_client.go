@@ -1122,6 +1122,42 @@ func (c *Client) GetServiceInstanceGroups(serviceKey string) []string {
 	return c.serviceToInstanceGroups[serviceKey]
 }
 
+// HasUnmanagedInstanceGroups checks if there are any unmanaged instance groups (k8s-ig-*)
+// Returns true if k8s-ig-* instance groups exist, indicating another system is managing them
+func (c *Client) HasUnmanagedInstanceGroups(ctx context.Context) (bool, error) {
+	// List all instance groups in all zones
+	zones := []string{c.zone} // Start with default zone
+
+	// Try to list instance groups in common zones
+	commonZones := []string{
+		c.zone,
+		strings.Replace(c.zone, "-a", "-b", 1),
+		strings.Replace(c.zone, "-a", "-c", 1),
+	}
+
+	for _, zone := range commonZones {
+		cmd := exec.Command("gcloud", "compute", "instance-groups", "list",
+			"--project="+c.project,
+			"--filter=name:k8s-ig-*",
+			"--format=value(name)",
+			"--zones="+zone,
+		)
+
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			// Zone might not exist or other error - continue checking other zones
+			continue
+		}
+
+		// If we got any output, there are k8s-ig-* instance groups
+		if strings.TrimSpace(string(output)) != "" {
+			return true, nil
+		}
+	}
+
+	return false, nil
+}
+
 // CleanupUnusedInstanceGroups is deprecated - we no longer manage unmanaged instance groups
 // GKE manages the lifecycle of managed instance groups
 func (c *Client) CleanupUnusedInstanceGroups(ctx context.Context, activeNodes map[string]string) error {
