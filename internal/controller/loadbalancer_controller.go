@@ -19,7 +19,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -219,9 +218,8 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 	// Nodes are grouped by zone and share instance groups across services
 	instanceGroups := []string{}
 	if len(nodes) > 0 {
-		// Convert nodes to NodeInfo with zone information and check for MIG membership
+		// Convert nodes to NodeInfo with zone information
 		nodeInfos := make([]gcp.NodeInfo, 0, len(nodes))
-		allNodesInMIG := true  // Track if all nodes are MIG-managed
 		for _, node := range nodes {
 			// Parse zone and instance name from provider ID
 			if node.Spec.ProviderID != "" {
@@ -241,9 +239,6 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 
 				if migName != "" {
 					r.Log.Info("Instance belongs to managed instance group", "instance", instanceName, "mig", migName)
-				} else {
-					// At least one node is NOT in a MIG
-					allNodesInMIG = false
 				}
 
 				nodeInfos = append(nodeInfos, gcp.NodeInfo{
@@ -254,8 +249,6 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 			} else {
 				// If no provider ID, try to use the LoadBalancer's zone as fallback
 				r.Log.Info("Node has no provider ID, using LoadBalancer zone", "node", node.Name, "zone", lb.Spec.Zone)
-				// Without provider ID, we can't determine MIG membership
-				allNodesInMIG = false
 				nodeInfos = append(nodeInfos, gcp.NodeInfo{
 					Name: node.Name,
 					Zone: lb.Spec.Zone,
