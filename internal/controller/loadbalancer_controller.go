@@ -117,6 +117,18 @@ func (r *LoadBalancerReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		Namespace: lb.Spec.ServiceNamespace,
 	}, service)
 	if err != nil {
+		if errors.IsNotFound(err) {
+			// Service was deleted - trigger cleanup of LoadBalancer CR
+			log.Info("Service was deleted, cleaning up LoadBalancer resources")
+
+			// Delete the LoadBalancer CR which will trigger finalizer cleanup
+			if err := r.Delete(ctx, lb); err != nil && !errors.IsNotFound(err) {
+				log.Error(err, "Failed to delete LoadBalancer CR")
+				return ctrl.Result{}, err
+			}
+
+			return ctrl.Result{}, nil
+		}
 		log.Error(err, "Failed to get Service")
 		r.updateStatus(ctx, lb, "Error", "", fmt.Sprintf("Service not found: %v", err))
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, err
@@ -295,8 +307,21 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 	// Find Cilium's backend service
 	ciliumBackendService, err := r.GCPClient.FindCiliumBackendService(ctx, service.Name, service.Namespace, lb.Spec.Region)
 	if err != nil {
-		r.Log.Error(err, "Failed to find Cilium's backend service")
-		return nil, fmt.Errorf("failed to find Cilium backend service: %w", err)
+		// Cilium backend service doesn't exist yet (or was deleted)
+		// This can happen if:
+		// 1. Service was just created and Cilium hasn't created backend service yet
+		// 2. Service is being deleted and Cilium already deleted backend service
+		r.Log.Info("Cilium backend service not found, will retry",
+			"service", fmt.Sprintf("%s/%s", service.Namespace, service.Name),
+			"error", err.Error())
+
+		// Return success with cilium-managed status - we'll retry on next reconcile
+		return &gcp.LoadBalancerResult{
+			PublicIP:       ciliumLBIP,
+			BackendService: "cilium-creating",
+			ForwardingRule: "cilium-creating",
+			InstanceGroups: instanceGroups,
+		}, nil
 	}
 
 	r.Log.Info("Found Cilium backend service",

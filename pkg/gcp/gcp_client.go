@@ -1073,26 +1073,150 @@ func (c *Client) GetOrCreateSharedInstanceGroups(ctx context.Context, nodes []No
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	// Collect all managed instance groups
-	managedIGs := make(map[string]bool)
-
+	// Group nodes by zone
+	nodesByZone := make(map[string][]NodeInfo)
 	for _, node := range nodes {
-		if node.ManagedInstanceGroup != "" {
-			// Node belongs to a managed instance group
-			managedIGs[node.ManagedInstanceGroup] = true
-			c.nodeToInstanceGroup[node.Name] = node.ManagedInstanceGroup
-		}
-		// If node doesn't belong to MIG, continue without this node
+		nodesByZone[node.Zone] = append(nodesByZone[node.Zone], node)
 	}
 
 	var instanceGroups []string
 
-	// Return the managed instance groups that will be added to our backend service
-	for migName := range managedIGs {
-		instanceGroups = append(instanceGroups, migName)
+	// Create or get instance group for each zone
+	for zone, zoneNodes := range nodesByZone {
+		// Create unmanaged instance group name: k8s-ig-<zone>
+		igName := fmt.Sprintf("k8s-ig-%s", zone)
+
+		// Check if instance group already exists
+		exists, err := c.instanceGroupExists(ctx, igName, zone)
+		if err != nil {
+			return nil, fmt.Errorf("failed to check if instance group exists: %w", err)
+		}
+
+		if !exists {
+			// Create the unmanaged instance group
+			err = c.createUnmanagedInstanceGroup(ctx, igName, zone)
+			if err != nil {
+				return nil, fmt.Errorf("failed to create instance group %s in zone %s: %w", igName, zone, err)
+			}
+		}
+
+		// Add instances to the instance group
+		var instanceURLs []string
+		for _, node := range zoneNodes {
+			instanceURL := fmt.Sprintf("https://www.googleapis.com/compute/v1/projects/%s/zones/%s/instances/%s",
+				c.ProjectID, zone, node.Name)
+			instanceURLs = append(instanceURLs, instanceURL)
+		}
+
+		if len(instanceURLs) > 0 {
+			err = c.addInstancesToGroup(ctx, igName, zone, instanceURLs)
+			if err != nil {
+				return nil, fmt.Errorf("failed to add instances to group %s: %w", igName, err)
+			}
+		}
+
+		instanceGroups = append(instanceGroups, igName)
+
+		// Register node to instance group mapping
+		for _, node := range zoneNodes {
+			c.nodeToInstanceGroup[node.Name] = igName
+		}
 	}
 
 	return instanceGroups, nil
+}
+
+// instanceGroupExists checks if an unmanaged instance group exists
+func (c *Client) instanceGroupExists(ctx context.Context, igName, zone string) (bool, error) {
+	cmd := exec.Command("gcloud", "compute", "instance-groups", "unmanaged", "describe", igName,
+		"--zone="+zone,
+		"--project="+c.ProjectID,
+		"--format=json")
+
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		// Check if error is "not found"
+		if strings.Contains(string(output), "was not found") || strings.Contains(err.Error(), "not found") {
+			return false, nil
+		}
+		return false, fmt.Errorf("failed to check instance group: %w, output: %s", err, string(output))
+	}
+
+	return true, nil
+}
+
+// createUnmanagedInstanceGroup creates an unmanaged instance group
+func (c *Client) createUnmanagedInstanceGroup(ctx context.Context, igName, zone string) error {
+	cmd := exec.Command("gcloud", "compute", "instance-groups", "unmanaged", "create", igName,
+		"--zone="+zone,
+		"--project="+c.ProjectID)
+
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to create instance group: %w, output: %s", err, string(output))
+	}
+
+	return nil
+}
+
+// addInstancesToGroup adds instances to an unmanaged instance group
+func (c *Client) addInstancesToGroup(ctx context.Context, igName, zone string, instanceURLs []string) error {
+	// First, list current instances in the group
+	listCmd := exec.Command("gcloud", "compute", "instance-groups", "unmanaged", "list-instances", igName,
+		"--zone="+zone,
+		"--project="+c.ProjectID,
+		"--format=value(instance)")
+
+	listOutput, err := listCmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to list instances in group: %w, output: %s", err, string(listOutput))
+	}
+
+	// Get current instance names
+	currentInstances := make(map[string]bool)
+	if len(listOutput) > 0 {
+		for _, line := range strings.Split(strings.TrimSpace(string(listOutput)), "\n") {
+			if line != "" {
+				// Extract instance name from URL
+				parts := strings.Split(line, "/")
+				if len(parts) > 0 {
+					currentInstances[parts[len(parts)-1]] = true
+				}
+			}
+		}
+	}
+
+	// Add only new instances
+	var instancesToAdd []string
+	for _, instanceURL := range instanceURLs {
+		parts := strings.Split(instanceURL, "/")
+		instanceName := parts[len(parts)-1]
+		if !currentInstances[instanceName] {
+			instancesToAdd = append(instancesToAdd, instanceURL)
+		}
+	}
+
+	if len(instancesToAdd) == 0 {
+		// All instances already in the group
+		return nil
+	}
+
+	// Add instances to the group
+	args := []string{"compute", "instance-groups", "unmanaged", "add-instances", igName,
+		"--zone=" + zone,
+		"--project=" + c.ProjectID}
+
+	for _, instanceURL := range instancesToAdd {
+		args = append(args, "--instances="+instanceURL)
+	}
+
+	cmd := exec.Command("gcloud", args...)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to add instances to group: %w, output: %s", err, string(output))
+	}
+
+	return nil
 }
 
 // ensureSharedInstanceGroup is deprecated - we no longer manage unmanaged instance groups
