@@ -1125,19 +1125,16 @@ func (c *Client) GetServiceInstanceGroups(serviceKey string) []string {
 // HasUnmanagedInstanceGroups checks if there are any unmanaged instance groups (k8s-ig-*)
 // Returns true if k8s-ig-* instance groups exist, indicating another system is managing them
 func (c *Client) HasUnmanagedInstanceGroups(ctx context.Context) (bool, error) {
-	// List all instance groups in all zones
-	zones := []string{c.zone} // Start with default zone
-
 	// Try to list instance groups in common zones
 	commonZones := []string{
-		c.zone,
-		strings.Replace(c.zone, "-a", "-b", 1),
-		strings.Replace(c.zone, "-a", "-c", 1),
+		c.Zone,
+		strings.Replace(c.Zone, "-a", "-b", 1),
+		strings.Replace(c.Zone, "-a", "-c", 1),
 	}
 
 	for _, zone := range commonZones {
 		cmd := exec.Command("gcloud", "compute", "instance-groups", "list",
-			"--project="+c.project,
+			"--project="+c.ProjectID,
 			"--filter=name:k8s-ig-*",
 			"--format=value(name)",
 			"--zones="+zone,
