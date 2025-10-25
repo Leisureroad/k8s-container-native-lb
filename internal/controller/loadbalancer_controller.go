@@ -200,8 +200,6 @@ func (r *LoadBalancerReconciler) Reconcile(ctx context.Context, req ctrl.Request
 }
 
 func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *networkingv1alpha1.LoadBalancer, service *corev1.Service, nodes []corev1.Node, ciliumLBIP string) (*gcp.LoadBalancerResult, error) {
-	lbName := fmt.Sprintf("%s-%s", lb.Namespace, lb.Name)
-
 	// Determine if this is an Internal Load Balancer
 	isInternalLB := lb.Spec.LoadBalancerType == "Internal"
 
@@ -255,9 +253,9 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 	// Convert nodes to NodeInfo with zone information
 	nodeInfos := make([]gcp.NodeInfo, 0, len(nodes))
 	for _, node := range nodes {
-		// Parse zone and instance name from provider ID
+		// Parse zone from provider ID
 		if node.Spec.ProviderID != "" {
-			zone, instanceName, err := gcp.ParseProviderID(node.Spec.ProviderID)
+			zone, _, err := gcp.ParseProviderID(node.Spec.ProviderID)
 			if err != nil {
 				r.Log.Error(err, "Failed to parse provider ID for node", "node", node.Name, "providerID", node.Spec.ProviderID)
 				// Skip this node if we can't determine its zone
