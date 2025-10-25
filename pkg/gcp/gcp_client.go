@@ -1201,19 +1201,36 @@ func (c *Client) addInstancesToGroup(ctx context.Context, igName, zone string, i
 		return nil
 	}
 
-	// Add instances to the group
-	args := []string{"compute", "instance-groups", "unmanaged", "add-instances", igName,
-		"--zone=" + zone,
-		"--project=" + c.ProjectID}
+	// Add instances to the group (comma-separated list)
+	instanceList := strings.Join(instancesToAdd, ",")
 
-	for _, instanceURL := range instancesToAdd {
-		args = append(args, "--instances="+instanceURL)
-	}
+	cmd := exec.Command("gcloud", "compute", "instance-groups", "unmanaged", "add-instances", igName,
+		"--zone="+zone,
+		"--project="+c.ProjectID,
+		"--instances="+instanceList)
 
-	cmd := exec.Command("gcloud", args...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("failed to add instances to group: %w, output: %s", err, string(output))
+	}
+
+	return nil
+}
+
+// DeleteInstanceGroup deletes an unmanaged instance group
+func (c *Client) DeleteInstanceGroup(ctx context.Context, igName, zone string) error {
+	cmd := exec.Command("gcloud", "compute", "instance-groups", "unmanaged", "delete", igName,
+		"--zone="+zone,
+		"--project="+c.ProjectID,
+		"--quiet")
+
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		// Ignore "not found" errors
+		if strings.Contains(string(output), "was not found") || strings.Contains(err.Error(), "not found") {
+			return nil
+		}
+		return fmt.Errorf("failed to delete instance group: %w, output: %s", err, string(output))
 	}
 
 	return nil
@@ -1234,8 +1251,52 @@ func (c *Client) RegisterServiceUsage(serviceKey string, instanceGroups []string
 func (c *Client) UnregisterServiceUsage(serviceKey string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	
+
 	delete(c.serviceToInstanceGroups, serviceKey)
+}
+
+// IsInstanceGroupInUse checks if any service is still using the given instance group
+func (c *Client) IsInstanceGroupInUse(igName string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	// Check all services to see if any are using this instance group
+	for _, instanceGroups := range c.serviceToInstanceGroups {
+		for _, ig := range instanceGroups {
+			if ig == igName {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// DeleteUnusedInstanceGroups deletes instance groups that are no longer used by any service
+func (c *Client) DeleteUnusedInstanceGroups(ctx context.Context, instanceGroups []string) error {
+	for _, igName := range instanceGroups {
+		// Check if this instance group is still used by any service
+		if c.IsInstanceGroupInUse(igName) {
+			// Still in use, skip deletion
+			continue
+		}
+
+		// Extract zone from instance group name (format: k8s-ig-<zone>)
+		// Example: k8s-ig-asia-southeast1-a -> asia-southeast1-a
+		zone := strings.TrimPrefix(igName, "k8s-ig-")
+		if zone == igName {
+			// Couldn't extract zone, skip
+			continue
+		}
+
+		// Not used by any service, safe to delete
+		if err := c.DeleteInstanceGroup(ctx, igName, zone); err != nil {
+			// Log error but don't fail - continue deleting other groups
+			return fmt.Errorf("failed to delete instance group %s: %w", igName, err)
+		}
+	}
+
+	return nil
 }
 
 // GetServiceInstanceGroups returns the instance groups used by a service

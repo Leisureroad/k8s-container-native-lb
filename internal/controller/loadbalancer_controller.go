@@ -349,16 +349,26 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 }
 
 func (r *LoadBalancerReconciler) deleteExternalResources(ctx context.Context, lb *networkingv1alpha1.LoadBalancer) error {
-	lbName := fmt.Sprintf("%s-%s", lb.Namespace, lb.Name)
-	
-	// Unregister this service's usage of instance groups
 	serviceKey := fmt.Sprintf("%s/%s", lb.Namespace, lb.Name)
+
+	// Get the instance groups this service was using
+	instanceGroups := r.GCPClient.GetServiceInstanceGroups(serviceKey)
+
+	// Unregister this service's usage of instance groups
 	r.GCPClient.UnregisterServiceUsage(serviceKey)
-	
-	// Note: We don't delete the managed instance groups as they are managed by GKE
-	// We only delete the resources we created (backend service, forwarding rule, health check, firewall rules)
-	
-	return r.GCPClient.DeleteLoadBalancer(ctx, lbName)
+
+	// Delete instance groups that are no longer used by any service
+	if len(instanceGroups) > 0 {
+		if err := r.GCPClient.DeleteUnusedInstanceGroups(ctx, instanceGroups); err != nil {
+			r.Log.Error(err, "Failed to delete unused instance groups", "instanceGroups", instanceGroups)
+			// Don't return error - continue with cleanup
+		}
+	}
+
+	// Note: We don't delete backend service or forwarding rule as they are managed by Cilium
+	// We only delete the instance groups we created
+
+	return nil
 }
 
 func (r *LoadBalancerReconciler) getPodsForService(ctx context.Context, service *corev1.Service) ([]corev1.Pod, error) {
