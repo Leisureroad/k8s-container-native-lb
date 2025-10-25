@@ -260,6 +260,10 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 		// Check if unmanaged instance groups (k8s-ig-*) already exist
 		// If they exist, skip operator intervention as another system is managing them
 		hasUnmanagedIGs, err := r.GCPClient.HasUnmanagedInstanceGroups(ctx)
+		r.Log.Info("Checked for unmanaged instance groups (k8s-ig-*)",
+			"loadbalancer", fmt.Sprintf("%s/%s", lb.Namespace, lb.Name),
+			"hasUnmanagedIGs", hasUnmanagedIGs,
+			"error", err)
 		if err != nil {
 			r.Log.Error(err, "Failed to check for unmanaged instance groups, continuing anyway")
 		} else if hasUnmanagedIGs {

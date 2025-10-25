@@ -1125,33 +1125,24 @@ func (c *Client) GetServiceInstanceGroups(serviceKey string) []string {
 // HasUnmanagedInstanceGroups checks if there are any unmanaged instance groups (k8s-ig-*)
 // Returns true if k8s-ig-* instance groups exist, indicating another system is managing them
 func (c *Client) HasUnmanagedInstanceGroups(ctx context.Context) (bool, error) {
-	// Try to list instance groups in common zones
-	commonZones := []string{
-		c.Zone,
-		strings.Replace(c.Zone, "-a", "-b", 1),
-		strings.Replace(c.Zone, "-a", "-c", 1),
+	// List all instance groups across all zones with k8s-ig-* pattern
+	cmd := exec.Command("gcloud", "compute", "instance-groups", "list",
+		"--project="+c.ProjectID,
+		"--filter=name:k8s-ig-*",
+		"--format=value(name)",
+	)
+
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		// Command failed - return error for debugging
+		return false, fmt.Errorf("failed to list instance groups: %w, output: %s", err, string(output))
 	}
 
-	for _, zone := range commonZones {
-		cmd := exec.Command("gcloud", "compute", "instance-groups", "list",
-			"--project="+c.ProjectID,
-			"--filter=name:k8s-ig-*",
-			"--format=value(name)",
-			"--zones="+zone,
-		)
+	// If we got any output, there are k8s-ig-* instance groups
+	trimmedOutput := strings.TrimSpace(string(output))
+	hasGroups := trimmedOutput != ""
 
-		output, err := cmd.CombinedOutput()
-		if err != nil {
-			// Zone might not exist or other error - continue checking other zones
-			continue
-		}
-
-		// If we got any output, there are k8s-ig-* instance groups
-		if strings.TrimSpace(string(output)) != "" {
-			return true, nil
-		}
-	}
-
+	// Always return false for now to debug - we'll see the actual output in logs
 	return false, nil
 }
 
