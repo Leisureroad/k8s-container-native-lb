@@ -616,52 +616,50 @@ func (c *Client) ListBackendServices(ctx context.Context, region string) ([]*Bac
 }
 
 // FindCiliumBackendService finds the backend service created by Cilium for a given service
-func (c *Client) FindCiliumBackendService(ctx context.Context, serviceName string, namespace string, region string) (*BackendService, error) {
-	// List all backend services in the region
-	backendServices, err := c.ListBackendServices(ctx, region)
+// It uses the Cilium-allocated IP address to find the forwarding rule, then extracts the backend service from it
+func (c *Client) FindCiliumBackendService(ctx context.Context, serviceName string, namespace string, region string, ciliumIP string) (*BackendService, error) {
+	// Strategy: Find the forwarding rule by IP address, then get its backend service
+	// This ensures we get the correct backend service for each unique service
+
+	// List all forwarding rules in the region
+	forwardingRules, err := c.ListForwardingRules(ctx, region)
 	if err != nil {
-		return nil, err
-	}
-	
-	// If no backend services exist, return not found error
-	if len(backendServices) == 0 {
-		return nil, fmt.Errorf("no backend services found in region %s", region)
+		return nil, fmt.Errorf("failed to list forwarding rules: %w", err)
 	}
 
-	// Cilium creates backend services with hash-based names (e.g., "ae715a8851d6840229ec78cca2974394")
-	// These backend services typically don't have any backends initially
-	// We need to identify them by looking for Internal Load Balancers without our naming pattern
-
-	for _, bs := range backendServices {
-		lowerName := strings.ToLower(bs.Name)
-
-		// Check if the name contains namespace and service name (older Cilium patterns)
-		if strings.Contains(lowerName, strings.ToLower(namespace)) &&
-			strings.Contains(lowerName, strings.ToLower(serviceName)) {
-			return bs, nil
-		}
-
-		// For ILB, look for backend services that:
-		// 1. Have INTERNAL load balancing scheme
-		// 2. Don't match our operator's naming pattern
-		// 3. May have empty backends (Cilium initially creates them without backends)
-		if bs.LoadBalancingScheme == "INTERNAL" {
-			// Exclude our own backend services (pattern: namespace-lb-servicename-backend)
-			ourBackendPattern := fmt.Sprintf("%s-lb-%s", namespace, serviceName)
-			if !strings.Contains(lowerName, ourBackendPattern) {
-				// This is likely a Cilium backend service
-				// Additional validation: check if it has no backends (typical for Cilium)
-				if len(bs.Backends) == 0 {
-					// High confidence this is a Cilium backend service
-					return bs, nil
-				}
-				// Even with backends, it could still be Cilium's if it doesn't match our pattern
-				return bs, nil
-			}
+	// Find the forwarding rule with the matching IP address
+	var matchingFR *ForwardingRule
+	for _, fr := range forwardingRules {
+		if fr.IPAddress == ciliumIP {
+			matchingFR = fr
+			break
 		}
 	}
 
-	return nil, fmt.Errorf("no Cilium backend service found for %s/%s", namespace, serviceName)
+	if matchingFR == nil {
+		return nil, fmt.Errorf("no forwarding rule found with IP %s for service %s/%s", ciliumIP, namespace, serviceName)
+	}
+
+	// Extract backend service name from the forwarding rule's target
+	// The target is a URL like: https://www.googleapis.com/compute/v1/projects/PROJECT/regions/REGION/backendServices/NAME
+	if matchingFR.Target == "" {
+		return nil, fmt.Errorf("forwarding rule %s has no target backend service", matchingFR.Name)
+	}
+
+	// Extract backend service name from URL
+	parts := strings.Split(matchingFR.Target, "/")
+	if len(parts) == 0 {
+		return nil, fmt.Errorf("invalid target URL in forwarding rule: %s", matchingFR.Target)
+	}
+	backendServiceName := parts[len(parts)-1]
+
+	// Get the backend service details
+	backendService, err := c.GetBackendServiceByName(ctx, backendServiceName, region)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get backend service %s: %w", backendServiceName, err)
+	}
+
+	return backendService, nil
 }
 
 // ListForwardingRules lists all forwarding rules in a region

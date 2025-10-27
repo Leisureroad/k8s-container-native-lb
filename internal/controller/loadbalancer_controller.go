@@ -225,8 +225,8 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 		"ciliumIP", ciliumLBIP,
 		"type", lbTypeStr)
 
-	// STEP 1: Find Cilium's backend service for THIS specific service
-	ciliumBackendService, err := r.GCPClient.FindCiliumBackendService(ctx, service.Name, service.Namespace, lb.Spec.Region)
+	// STEP 1: Find Cilium's backend service for THIS specific service by its IP address
+	ciliumBackendService, err := r.GCPClient.FindCiliumBackendService(ctx, service.Name, service.Namespace, lb.Spec.Region, ciliumLBIP)
 	if err != nil {
 		// Cilium backend service doesn't exist yet (or was deleted)
 		// This can happen if:
