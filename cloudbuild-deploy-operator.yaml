@@ -64,6 +64,6 @@ substitutions:
   _REPOSITORY: k8s-operator-repo
   _ZONE: asia-southeast1-a
   _IMAGE_NAME: k8s-lb-operator
-  _VERSION: v0.1.16
+  _VERSION: v0.2.0
 options:
   substitution_option: 'ALLOW_LOOSE'

@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -224,39 +225,61 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 		"ciliumIP", ciliumLBIP,
 		"type", lbTypeStr)
 
-	// NEW LOGIC: Check if k8s-ig-* unmanaged instance groups exist
-	// If k8s-ig-* exists → Cilium manages everything (do nothing)
-	// If k8s-ig-* does NOT exist → Operator creates instance groups and updates Cilium's backend service
-
-	hasUnmanagedIGs, err := r.GCPClient.HasUnmanagedInstanceGroups(ctx)
-	r.Log.Info("Checked for unmanaged instance groups (k8s-ig-*)",
-		"loadbalancer", fmt.Sprintf("%s/%s", lb.Namespace, lb.Name),
-		"hasUnmanagedIGs", hasUnmanagedIGs,
-		"error", err)
-
+	// STEP 1: Find Cilium's backend service for THIS specific service
+	ciliumBackendService, err := r.GCPClient.FindCiliumBackendService(ctx, service.Name, service.Namespace, lb.Spec.Region)
 	if err != nil {
-		r.Log.Error(err, "Failed to check for unmanaged instance groups, will attempt to create them")
-	}
+		// Cilium backend service doesn't exist yet (or was deleted)
+		// This can happen if:
+		// 1. Service was just created and Cilium hasn't created backend service yet
+		// 2. Service is being deleted and Cilium already deleted backend service
+		r.Log.Info("Cilium backend service not found, will retry",
+			"service", fmt.Sprintf("%s/%s", service.Namespace, service.Name),
+			"error", err.Error())
 
-	if hasUnmanagedIGs {
-		r.Log.Info("Cilium manages everything (k8s-ig-* instance groups exist), operator skips all resource creation",
-			"loadbalancer", fmt.Sprintf("%s/%s", lb.Namespace, lb.Name))
-
-		// Cilium is managing everything - return minimal result
+		// Return success with cilium-creating status - we'll retry on next reconcile
 		return &gcp.LoadBalancerResult{
 			PublicIP:       ciliumLBIP,
-			BackendService: "cilium-managed",
-			ForwardingRule: "cilium-managed",
-			InstanceGroups: []string{"cilium-managed"},
+			BackendService: "cilium-creating",
+			ForwardingRule: "cilium-creating",
+			InstanceGroups: []string{},
 		}, nil
 	}
 
-	// k8s-ig-* does NOT exist - operator needs to create instance groups and update Cilium's backend service
-	r.Log.Info("No k8s-ig-* instance groups found, operator will create them and update Cilium's backend service",
+	r.Log.Info("Found Cilium backend service",
+		"backendService", ciliumBackendService.Name,
+		"backendCount", len(ciliumBackendService.Backends),
 		"loadbalancer", fmt.Sprintf("%s/%s", lb.Namespace, lb.Name))
 
-	// Create unmanaged instance groups for nodes
-	instanceGroups := []string{}
+	// STEP 2: Check if THIS backend service already has backends configured
+	if len(ciliumBackendService.Backends) > 0 {
+		r.Log.Info("Backend service already has backends configured, skipping instance group creation",
+			"backendService", ciliumBackendService.Name,
+			"backendCount", len(ciliumBackendService.Backends),
+			"loadbalancer", fmt.Sprintf("%s/%s", lb.Namespace, lb.Name))
+
+		// Extract instance group names from existing backends
+		var existingIGs []string
+		for _, backend := range ciliumBackendService.Backends {
+			parts := strings.Split(backend.Group, "/")
+			if len(parts) > 0 {
+				existingIGs = append(existingIGs, parts[len(parts)-1])
+			}
+		}
+
+		// Backend service is already configured - return current state
+		return &gcp.LoadBalancerResult{
+			PublicIP:       ciliumLBIP,
+			BackendService: ciliumBackendService.Name,
+			ForwardingRule: "cilium-managed",
+			InstanceGroups: existingIGs,
+		}, nil
+	}
+
+	// STEP 3: Backend service exists but has NO backends - we need to add them
+	r.Log.Info("Backend service has no backends, operator will create instance groups and add them",
+		"backendService", ciliumBackendService.Name,
+		"loadbalancer", fmt.Sprintf("%s/%s", lb.Namespace, lb.Name))
+
 	if len(nodes) == 0 {
 		r.Log.Info("No nodes available, cannot create instance groups")
 		return nil, fmt.Errorf("no nodes available to create instance groups")
@@ -288,12 +311,12 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 		}
 	}
 
-	// Create unmanaged instance groups
-	r.Log.Info("Creating unmanaged instance groups for nodes",
+	// STEP 4: Create or get shared instance groups (reuses existing k8s-ig-* if they exist)
+	r.Log.Info("Creating/getting shared instance groups for nodes",
 		"loadbalancer", fmt.Sprintf("%s/%s", lb.Namespace, lb.Name),
 		"nodeCount", len(nodeInfos))
 
-	instanceGroups, err = r.GCPClient.GetOrCreateSharedInstanceGroups(ctx, nodeInfos)
+	instanceGroups, err := r.GCPClient.GetOrCreateSharedInstanceGroups(ctx, nodeInfos)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create instance groups: %w", err)
 	}
@@ -302,40 +325,16 @@ func (r *LoadBalancerReconciler) reconcileGCPResources(ctx context.Context, lb *
 	serviceKey := fmt.Sprintf("%s/%s", lb.Namespace, lb.Name)
 	r.GCPClient.RegisterServiceUsage(serviceKey, instanceGroups)
 
-	r.Log.Info("Created instance groups", "instanceGroups", instanceGroups)
+	r.Log.Info("Created/retrieved instance groups", "instanceGroups", instanceGroups)
 
-	// Find Cilium's backend service
-	ciliumBackendService, err := r.GCPClient.FindCiliumBackendService(ctx, service.Name, service.Namespace, lb.Spec.Region)
-	if err != nil {
-		// Cilium backend service doesn't exist yet (or was deleted)
-		// This can happen if:
-		// 1. Service was just created and Cilium hasn't created backend service yet
-		// 2. Service is being deleted and Cilium already deleted backend service
-		r.Log.Info("Cilium backend service not found, will retry",
-			"service", fmt.Sprintf("%s/%s", service.Namespace, service.Name),
-			"error", err.Error())
-
-		// Return success with cilium-managed status - we'll retry on next reconcile
-		return &gcp.LoadBalancerResult{
-			PublicIP:       ciliumLBIP,
-			BackendService: "cilium-creating",
-			ForwardingRule: "cilium-creating",
-			InstanceGroups: instanceGroups,
-		}, nil
-	}
-
-	r.Log.Info("Found Cilium backend service",
-		"backendService", ciliumBackendService.Name,
-		"loadbalancer", fmt.Sprintf("%s/%s", lb.Namespace, lb.Name))
-
-	// Update Cilium's backend service with operator-created instance groups
+	// STEP 5: Update THIS backend service with instance groups
 	err = r.GCPClient.UpdateBackendServiceBackends(ctx, ciliumBackendService.Name, lb.Spec.Region, instanceGroups, lb.Spec.Zone)
 	if err != nil {
 		r.Log.Error(err, "Failed to update Cilium backend service with instance groups")
 		return nil, fmt.Errorf("failed to update backend service with instance groups: %w", err)
 	}
 
-	r.Log.Info("Successfully updated Cilium backend service with operator-created instance groups",
+	r.Log.Info("Successfully updated Cilium backend service with instance groups",
 		"backendService", ciliumBackendService.Name,
 		"instanceGroups", instanceGroups)
 
