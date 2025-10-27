@@ -640,16 +640,23 @@ func (c *Client) FindCiliumBackendService(ctx context.Context, serviceName strin
 		return nil, fmt.Errorf("no forwarding rule found with IP %s for service %s/%s", ciliumIP, namespace, serviceName)
 	}
 
-	// Extract backend service name from the forwarding rule's target
-	// The target is a URL like: https://www.googleapis.com/compute/v1/projects/PROJECT/regions/REGION/backendServices/NAME
-	if matchingFR.Target == "" {
-		return nil, fmt.Errorf("forwarding rule %s has no target backend service", matchingFR.Name)
+	// Extract backend service name from the forwarding rule
+	// For INTERNAL load balancers, the backendService field is used
+	// For EXTERNAL load balancers with target pools, the target field is used
+	var backendServiceURL string
+	if matchingFR.BackendService != "" {
+		backendServiceURL = matchingFR.BackendService
+	} else if matchingFR.Target != "" {
+		backendServiceURL = matchingFR.Target
+	} else {
+		return nil, fmt.Errorf("forwarding rule %s has neither backendService nor target set", matchingFR.Name)
 	}
 
 	// Extract backend service name from URL
-	parts := strings.Split(matchingFR.Target, "/")
+	// URL format: https://www.googleapis.com/compute/v1/projects/PROJECT/regions/REGION/backendServices/NAME
+	parts := strings.Split(backendServiceURL, "/")
 	if len(parts) == 0 {
-		return nil, fmt.Errorf("invalid target URL in forwarding rule: %s", matchingFR.Target)
+		return nil, fmt.Errorf("invalid backend service URL in forwarding rule: %s", backendServiceURL)
 	}
 	backendServiceName := parts[len(parts)-1]
 
