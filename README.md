@@ -183,6 +183,14 @@ gcloud projects add-iam-policy-binding $(gcloud config get-value project) \
     --member="serviceAccount:$GCE_DEFAULT_SA" \
     --role="roles/owner"
 ```
+# Gitlab deploy token
+Genereate your own deploy token
+Go to GitLabs Settings -> Repository -> Deploy tokens -> Add token, replace username and token in following command.
+```
+echo -n $deploy_token | gcloud secrets create gitlab-deploy-token \
+    --project=$PROJECT_ID \
+    --data-file=-
+```
 
 # Create Image Repo in Artifacts Registry
 ```
@@ -217,7 +225,6 @@ metadata:
   annotations:
     # Required: Enable the operator
     loadbalancer.io/expose: "true"
-    loadbalancer.io/cilium-managed: "true"
 
     # Required for Internal LB
     networking.gke.io/load-balancer-type: "Internal"
@@ -228,7 +235,6 @@ metadata:
     loadbalancer.io/zone: "asia-southeast1-a"
 spec:
   type: LoadBalancer
-  loadBalancerClass: io.cilium/l2-announcer  # Bypass GCE cloud provider
   selector:
     app: nginx
   ports:
@@ -246,12 +252,10 @@ metadata:
   name: my-external-service
   annotations:
     loadbalancer.io/expose: "true"
-    loadbalancer.io/cilium-managed: "true"
     loadbalancer.io/region: "asia-southeast1"
     loadbalancer.io/zone: "asia-southeast1-a"
 spec:
   type: LoadBalancer
-  loadBalancerClass: io.cilium/l2-announcer
   selector:
     app: nginx
   ports:
