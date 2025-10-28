@@ -27,9 +27,10 @@ gcloud projects add-iam-policy-binding $(gcloud config get-value project) \
 ```
 
 # Gitlab deploy token
-Notes: Will remove after publish this repo.
+Genereate your own deploy token
+Go to GitLabs Settings -> Repository -> Deploy tokens -> Add token, replace username and token in following command.
 ```
-echo -n "gldt-xkw-cw3n5_X_eYxBWzfa" | gcloud secrets create gitlab-deploy-token \
+echo -n $deploy_token | gcloud secrets create $deploy_username \
     --project=$PROJECT_ID \
     --data-file=-
 ```

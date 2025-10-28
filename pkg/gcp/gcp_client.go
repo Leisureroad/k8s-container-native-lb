@@ -616,52 +616,57 @@ func (c *Client) ListBackendServices(ctx context.Context, region string) ([]*Bac
 }
 
 // FindCiliumBackendService finds the backend service created by Cilium for a given service
-func (c *Client) FindCiliumBackendService(ctx context.Context, serviceName string, namespace string, region string) (*BackendService, error) {
-	// List all backend services in the region
-	backendServices, err := c.ListBackendServices(ctx, region)
+// It uses the Cilium-allocated IP address to find the forwarding rule, then extracts the backend service from it
+func (c *Client) FindCiliumBackendService(ctx context.Context, serviceName string, namespace string, region string, ciliumIP string) (*BackendService, error) {
+	// Strategy: Find the forwarding rule by IP address, then get its backend service
+	// This ensures we get the correct backend service for each unique service
+
+	// List all forwarding rules in the region
+	forwardingRules, err := c.ListForwardingRules(ctx, region)
 	if err != nil {
-		return nil, err
-	}
-	
-	// If no backend services exist, return not found error
-	if len(backendServices) == 0 {
-		return nil, fmt.Errorf("no backend services found in region %s", region)
+		return nil, fmt.Errorf("failed to list forwarding rules: %w", err)
 	}
 
-	// Cilium creates backend services with hash-based names (e.g., "ae715a8851d6840229ec78cca2974394")
-	// These backend services typically don't have any backends initially
-	// We need to identify them by looking for Internal Load Balancers without our naming pattern
-
-	for _, bs := range backendServices {
-		lowerName := strings.ToLower(bs.Name)
-
-		// Check if the name contains namespace and service name (older Cilium patterns)
-		if strings.Contains(lowerName, strings.ToLower(namespace)) &&
-			strings.Contains(lowerName, strings.ToLower(serviceName)) {
-			return bs, nil
-		}
-
-		// For ILB, look for backend services that:
-		// 1. Have INTERNAL load balancing scheme
-		// 2. Don't match our operator's naming pattern
-		// 3. May have empty backends (Cilium initially creates them without backends)
-		if bs.LoadBalancingScheme == "INTERNAL" {
-			// Exclude our own backend services (pattern: namespace-lb-servicename-backend)
-			ourBackendPattern := fmt.Sprintf("%s-lb-%s", namespace, serviceName)
-			if !strings.Contains(lowerName, ourBackendPattern) {
-				// This is likely a Cilium backend service
-				// Additional validation: check if it has no backends (typical for Cilium)
-				if len(bs.Backends) == 0 {
-					// High confidence this is a Cilium backend service
-					return bs, nil
-				}
-				// Even with backends, it could still be Cilium's if it doesn't match our pattern
-				return bs, nil
-			}
+	// Find the forwarding rule with the matching IP address
+	var matchingFR *ForwardingRule
+	for _, fr := range forwardingRules {
+		if fr.IPAddress == ciliumIP {
+			matchingFR = fr
+			break
 		}
 	}
 
-	return nil, fmt.Errorf("no Cilium backend service found for %s/%s", namespace, serviceName)
+	if matchingFR == nil {
+		return nil, fmt.Errorf("no forwarding rule found with IP %s for service %s/%s", ciliumIP, namespace, serviceName)
+	}
+
+	// Extract backend service name from the forwarding rule
+	// For INTERNAL load balancers, the backendService field is used
+	// For EXTERNAL load balancers with target pools, the target field is used
+	var backendServiceURL string
+	if matchingFR.BackendService != "" {
+		backendServiceURL = matchingFR.BackendService
+	} else if matchingFR.Target != "" {
+		backendServiceURL = matchingFR.Target
+	} else {
+		return nil, fmt.Errorf("forwarding rule %s has neither backendService nor target set", matchingFR.Name)
+	}
+
+	// Extract backend service name from URL
+	// URL format: https://www.googleapis.com/compute/v1/projects/PROJECT/regions/REGION/backendServices/NAME
+	parts := strings.Split(backendServiceURL, "/")
+	if len(parts) == 0 {
+		return nil, fmt.Errorf("invalid backend service URL in forwarding rule: %s", backendServiceURL)
+	}
+	backendServiceName := parts[len(parts)-1]
+
+	// Get the backend service details
+	backendService, err := c.GetBackendServiceByName(ctx, backendServiceName, region)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get backend service %s: %w", backendServiceName, err)
+	}
+
+	return backendService, nil
 }
 
 // ListForwardingRules lists all forwarding rules in a region
@@ -1073,26 +1078,167 @@ func (c *Client) GetOrCreateSharedInstanceGroups(ctx context.Context, nodes []No
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	// Collect all managed instance groups
-	managedIGs := make(map[string]bool)
-
+	// Group nodes by zone
+	nodesByZone := make(map[string][]NodeInfo)
 	for _, node := range nodes {
-		if node.ManagedInstanceGroup != "" {
-			// Node belongs to a managed instance group
-			managedIGs[node.ManagedInstanceGroup] = true
-			c.nodeToInstanceGroup[node.Name] = node.ManagedInstanceGroup
-		}
-		// If node doesn't belong to MIG, continue without this node
+		nodesByZone[node.Zone] = append(nodesByZone[node.Zone], node)
 	}
 
 	var instanceGroups []string
 
-	// Return the managed instance groups that will be added to our backend service
-	for migName := range managedIGs {
-		instanceGroups = append(instanceGroups, migName)
+	// Create or get instance group for each zone
+	for zone, zoneNodes := range nodesByZone {
+		// Create unmanaged instance group name: k8s-ig-<zone>
+		igName := fmt.Sprintf("k8s-ig-%s", zone)
+
+		// Check if instance group already exists
+		exists, err := c.instanceGroupExists(ctx, igName, zone)
+		if err != nil {
+			return nil, fmt.Errorf("failed to check if instance group exists: %w", err)
+		}
+
+		if !exists {
+			// Create the unmanaged instance group
+			err = c.createUnmanagedInstanceGroup(ctx, igName, zone)
+			if err != nil {
+				return nil, fmt.Errorf("failed to create instance group %s in zone %s: %w", igName, zone, err)
+			}
+		}
+
+		// Add instances to the instance group
+		var instanceURLs []string
+		for _, node := range zoneNodes {
+			instanceURL := fmt.Sprintf("https://www.googleapis.com/compute/v1/projects/%s/zones/%s/instances/%s",
+				c.ProjectID, zone, node.Name)
+			instanceURLs = append(instanceURLs, instanceURL)
+		}
+
+		if len(instanceURLs) > 0 {
+			err = c.addInstancesToGroup(ctx, igName, zone, instanceURLs)
+			if err != nil {
+				return nil, fmt.Errorf("failed to add instances to group %s: %w", igName, err)
+			}
+		}
+
+		instanceGroups = append(instanceGroups, igName)
+
+		// Register node to instance group mapping
+		for _, node := range zoneNodes {
+			c.nodeToInstanceGroup[node.Name] = igName
+		}
 	}
 
 	return instanceGroups, nil
+}
+
+// instanceGroupExists checks if an unmanaged instance group exists
+func (c *Client) instanceGroupExists(ctx context.Context, igName, zone string) (bool, error) {
+	cmd := exec.Command("gcloud", "compute", "instance-groups", "unmanaged", "describe", igName,
+		"--zone="+zone,
+		"--project="+c.ProjectID,
+		"--format=json")
+
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		// Check if error is "not found"
+		if strings.Contains(string(output), "was not found") || strings.Contains(err.Error(), "not found") {
+			return false, nil
+		}
+		return false, fmt.Errorf("failed to check instance group: %w, output: %s", err, string(output))
+	}
+
+	return true, nil
+}
+
+// createUnmanagedInstanceGroup creates an unmanaged instance group
+func (c *Client) createUnmanagedInstanceGroup(ctx context.Context, igName, zone string) error {
+	cmd := exec.Command("gcloud", "compute", "instance-groups", "unmanaged", "create", igName,
+		"--zone="+zone,
+		"--project="+c.ProjectID)
+
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to create instance group: %w, output: %s", err, string(output))
+	}
+
+	return nil
+}
+
+// addInstancesToGroup adds instances to an unmanaged instance group
+func (c *Client) addInstancesToGroup(ctx context.Context, igName, zone string, instanceURLs []string) error {
+	// First, list current instances in the group
+	listCmd := exec.Command("gcloud", "compute", "instance-groups", "unmanaged", "list-instances", igName,
+		"--zone="+zone,
+		"--project="+c.ProjectID,
+		"--format=value(instance)")
+
+	listOutput, err := listCmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to list instances in group: %w, output: %s", err, string(listOutput))
+	}
+
+	// Get current instance names
+	currentInstances := make(map[string]bool)
+	if len(listOutput) > 0 {
+		for _, line := range strings.Split(strings.TrimSpace(string(listOutput)), "\n") {
+			if line != "" {
+				// Extract instance name from URL
+				parts := strings.Split(line, "/")
+				if len(parts) > 0 {
+					currentInstances[parts[len(parts)-1]] = true
+				}
+			}
+		}
+	}
+
+	// Add only new instances
+	var instancesToAdd []string
+	for _, instanceURL := range instanceURLs {
+		parts := strings.Split(instanceURL, "/")
+		instanceName := parts[len(parts)-1]
+		if !currentInstances[instanceName] {
+			instancesToAdd = append(instancesToAdd, instanceURL)
+		}
+	}
+
+	if len(instancesToAdd) == 0 {
+		// All instances already in the group
+		return nil
+	}
+
+	// Add instances to the group (comma-separated list)
+	instanceList := strings.Join(instancesToAdd, ",")
+
+	cmd := exec.Command("gcloud", "compute", "instance-groups", "unmanaged", "add-instances", igName,
+		"--zone="+zone,
+		"--project="+c.ProjectID,
+		"--instances="+instanceList)
+
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to add instances to group: %w, output: %s", err, string(output))
+	}
+
+	return nil
+}
+
+// DeleteInstanceGroup deletes an unmanaged instance group
+func (c *Client) DeleteInstanceGroup(ctx context.Context, igName, zone string) error {
+	cmd := exec.Command("gcloud", "compute", "instance-groups", "unmanaged", "delete", igName,
+		"--zone="+zone,
+		"--project="+c.ProjectID,
+		"--quiet")
+
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		// Ignore "not found" errors
+		if strings.Contains(string(output), "was not found") || strings.Contains(err.Error(), "not found") {
+			return nil
+		}
+		return fmt.Errorf("failed to delete instance group: %w, output: %s", err, string(output))
+	}
+
+	return nil
 }
 
 // ensureSharedInstanceGroup is deprecated - we no longer manage unmanaged instance groups
@@ -1110,8 +1256,52 @@ func (c *Client) RegisterServiceUsage(serviceKey string, instanceGroups []string
 func (c *Client) UnregisterServiceUsage(serviceKey string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	
+
 	delete(c.serviceToInstanceGroups, serviceKey)
+}
+
+// IsInstanceGroupInUse checks if any service is still using the given instance group
+func (c *Client) IsInstanceGroupInUse(igName string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	// Check all services to see if any are using this instance group
+	for _, instanceGroups := range c.serviceToInstanceGroups {
+		for _, ig := range instanceGroups {
+			if ig == igName {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// DeleteUnusedInstanceGroups deletes instance groups that are no longer used by any service
+func (c *Client) DeleteUnusedInstanceGroups(ctx context.Context, instanceGroups []string) error {
+	for _, igName := range instanceGroups {
+		// Check if this instance group is still used by any service
+		if c.IsInstanceGroupInUse(igName) {
+			// Still in use, skip deletion
+			continue
+		}
+
+		// Extract zone from instance group name (format: k8s-ig-<zone>)
+		// Example: k8s-ig-asia-southeast1-a -> asia-southeast1-a
+		zone := strings.TrimPrefix(igName, "k8s-ig-")
+		if zone == igName {
+			// Couldn't extract zone, skip
+			continue
+		}
+
+		// Not used by any service, safe to delete
+		if err := c.DeleteInstanceGroup(ctx, igName, zone); err != nil {
+			// Log error but don't fail - continue deleting other groups
+			return fmt.Errorf("failed to delete instance group %s: %w", igName, err)
+		}
+	}
+
+	return nil
 }
 
 // GetServiceInstanceGroups returns the instance groups used by a service
@@ -1120,6 +1310,27 @@ func (c *Client) GetServiceInstanceGroups(serviceKey string) []string {
 	defer c.mu.Unlock()
 	
 	return c.serviceToInstanceGroups[serviceKey]
+}
+
+// HasUnmanagedInstanceGroups checks if there are any unmanaged instance groups (k8s-ig-*)
+// Returns true if k8s-ig-* instance groups exist, indicating another system is managing them
+func (c *Client) HasUnmanagedInstanceGroups(ctx context.Context) (bool, error) {
+	// List all instance groups across all zones with k8s-ig-* pattern
+	cmd := exec.Command("gcloud", "compute", "instance-groups", "list",
+		"--project="+c.ProjectID,
+		"--filter=name:k8s-ig-*",
+		"--format=value(name)",
+	)
+
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		// Command failed - return error for debugging
+		return false, fmt.Errorf("failed to list instance groups: %w, output: %s", err, string(output))
+	}
+
+	// Check if any k8s-ig-* instance groups exist
+	hasGroups := strings.TrimSpace(string(output)) != ""
+	return hasGroups, nil
 }
 
 // CleanupUnusedInstanceGroups is deprecated - we no longer manage unmanaged instance groups
