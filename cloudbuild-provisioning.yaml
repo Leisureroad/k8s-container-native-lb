@@ -6,7 +6,7 @@ steps:
     args:
       - '-c'
       - |
-        git clone --branch unified-operator https://gitlab+deploy-token-9481263:$$GITLAB_TOKEN@gitlab.com/google-cloud-ce/googlers/liufan/k8s-container-native-lb.git
+        git clone --branch unified-operator https://gitlab-deploy-token:$$GITLAB_TOKEN@gitlab.com/google-cloud-ce/googlers/liufan/k8s-container-native-lb.git
     secretEnv: ['GITLAB_TOKEN']
 
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
