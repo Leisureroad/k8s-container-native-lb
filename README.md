@@ -164,7 +164,7 @@ gcloud config set project $PROJECT_ID
 gcloud auth login
 ```
 
-# You need to enable billing account here
+# Now you need to enable billing account for the new project
 
 # Enable services
 ```
@@ -281,13 +281,12 @@ lb-my-internal-service Ready   10.168.0.96   cilium-managed                     
 kubectl get loadbalancer lb-my-internal-service -o yaml
 ```
 
-Contributions welcome! Please:
+# Contributions welcome! Please:
 
-1. Fork the repository
-2. Create a feature branch
-3. Make changes with tests
-4. Run `make test`
-5. Submit a merge request
+- Fork the repository
+- Create a feature branch
+- Make changes with tests
+- Submit a merge request
 
 ## License
 
