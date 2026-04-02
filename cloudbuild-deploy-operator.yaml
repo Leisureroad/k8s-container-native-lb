@@ -1,13 +1,12 @@
 steps:
   # This step clones the repo using the HTTPS token
   - name: 'gcr.io/cloud-builders/git'
-    id: 'Clone Private Repo'
+    id: 'Clone Repo'
     entrypoint: 'bash'
     args:
       - '-c'
       - |
-        git clone --branch unified-operator https://gitlab-deploy-token:$$GITLAB_TOKEN@gitlab.com/google-cloud-ce/googlers/liufan/k8s-container-native-lb.git
-    secretEnv: ['GITLAB_TOKEN']
+        git clone https://github.com/Leisureroad/k8s-container-native-lb.git
 
   - name: 'gcr.io/cloud-builders/docker'
     id: 'Build image'
@@ -18,7 +17,7 @@ steps:
     - '--tag=${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:latest'
     - '--cache-from=${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:latest'
     - '.'
-    waitFor: ['Clone Private Repo']
+    waitFor: ['Clone Repo']
 
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
     id: 'Deploy operator'
@@ -51,13 +50,6 @@ steps:
 images:
 - '${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:${_VERSION}'
 - '${_REGISTRY}/${PROJECT_ID}/${_REPOSITORY}/${_IMAGE_NAME}:latest'
-
-# This section makes the secret available as an environment variable
-availableSecrets:
-  secretManager:
-    - versionName: projects/$PROJECT_ID/secrets/gitlab-deploy-token/versions/latest
-      # This maps the secret to the env var 'GITLAB_TOKEN'
-      env: 'GITLAB_TOKEN'
 
 substitutions:
   _REGISTRY: asia-southeast1-docker.pkg.dev

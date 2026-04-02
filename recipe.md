@@ -1,6 +1,6 @@
 # Create a new project and set up environment 
 ```
-export PROJECT_ID=fliu-project-alchemy-demo
+export PROJECT_ID=<YOUR_PROJECT_ID>
 gcloud projects create $PROJECT_ID
 gcloud config set project $PROJECT_ID
 gcloud auth login
@@ -24,15 +24,6 @@ export REPOSITORY=k8s-operator-repo
 gcloud projects add-iam-policy-binding $(gcloud config get-value project) \
     --member="serviceAccount:$GCE_DEFAULT_SA" \
     --role="roles/owner"
-```
-
-# Gitlab deploy token
-Genereate your own deploy token
-Go to GitLabs Settings -> Repository -> Deploy tokens -> Add token, replace username and token in following command.
-```
-echo -n $deploy_token | gcloud secrets create gitlab-deploy-token \
-    --project=$PROJECT_ID \
-    --data-file=-
 ```
 
 # Create Image Repo in Artifacts Registry

@@ -183,14 +183,6 @@ gcloud projects add-iam-policy-binding $(gcloud config get-value project) \
     --member="serviceAccount:$GCE_DEFAULT_SA" \
     --role="roles/owner"
 ```
-# Gitlab deploy token
-Genereate your own deploy token
-Go to GitLabs Settings -> Repository -> Deploy tokens -> Add token, replace username and token in following command.
-```
-echo -n $deploy_token | gcloud secrets create gitlab-deploy-token \
-    --project=$PROJECT_ID \
-    --data-file=-
-```
 
 # Create Image Repo in Artifacts Registry
 ```
